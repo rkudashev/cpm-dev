@@ -1,0 +1,28 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 21, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "linux64",
+      "displayName": "Linux x64 (хостовый g++): статическая библиотека, тесты, пример",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux64",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "win64",
+      "displayName": "Windows x64 (mingw-w64 кросс): статическая библиотека, тесты, пример",
+      "generator": "Ninja",
+      "toolchainFile": "${sourceDir}/toolchains/mingw64.toolchain.cmake",
+      "binaryDir": "${sourceDir}/build/win64",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "linux64", "configurePreset": "linux64" },
+    { "name": "win64", "configurePreset": "win64" }
+  ],
+  "testPresets": [
+    { "name": "linux64", "configurePreset": "linux64", "output": { "outputOnFailure": true } }
+  ]
+}

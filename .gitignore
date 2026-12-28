@@ -1,0 +1,8 @@
+*.exe
+*.dll
+*.a
+*.lib
+*.log
+*.gcda
+*.gcno
+build/
