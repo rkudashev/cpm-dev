@@ -115,17 +115,17 @@ SdoObject::SdoObject(Master &owner, NodeId node, ObjectIndex idx) : master(owner
 Master::Master(Link &link) : channel(link) {
 }
 
-Request &Master::send(Cmd cmd, IdKind kind, std::uint16_t id, DataView params, std::uint16_t matchId) {
-  Request *result = nullptr;
+Request Master::send(Cmd cmd, IdKind kind, std::uint16_t id, DataView params, std::uint16_t matchId) {
+  Request result;
   if (!isStarted) {
-    result = &channel.reject(Error::NotStarted, cmd);
+    result = channel.reject(Error::NotStarted, cmd);
   } else {
-    result = &channel.send(cmd, kind, id, params, matchId);
+    result = channel.send(cmd, kind, id, params, matchId);
   }
-  return *result;
+  return result;
 }
 
-Request &Master::reject(Error error, Cmd cmd) {
+Request Master::reject(Error error, Cmd cmd) {
   return channel.reject(error, cmd);
 }
 
@@ -146,24 +146,26 @@ Pdo Master::pdo(CobId id) {
   return Pdo(*this, id);
 }
 
-Request *Master::start(NodeId self, BaudRate baud) {
+Request Master::start(NodeId self, BaudRate baud) {
   lastError = Error::None;
-  Request *result = nullptr;
+  Request result;
   if (!self.valid()) {
     lastError = Error::InvalidArgument;
+    result = channel.reject(lastError, Cmd::InitMaster);
   } else {
     // Рукопожатие "$00M" -> "!007565CPM": синхронно, до ~100 мс, внутри канала.
     lastError = channel.handshake();
-    if (lastError == Error::None) {
+    if (lastError != Error::None) {
+      result = channel.reject(lastError, Cmd::InitMaster);
+    } else {
       Bytes params;
       params.push_back(static_cast<std::uint8_t>(baud));
-      Request &r = channel.send(Cmd::InitMaster, IdKind::Node, self.value, DataView(params));
-      result = &r;
-      if (r.ready()) {  // ошибка записи и т.п.
-        lastError = r.error();
+      result = channel.send(Cmd::InitMaster, IdKind::Node, self.value, DataView(params));
+      if (result.ready()) {  // ошибка записи и т.п.
+        lastError = result.error();
       } else {
         selfId = self;
-        startRequest = &r;
+        startRequest = result;
       }
     }
   }
@@ -177,11 +179,11 @@ void Master::shutdown() {
   channel.abortAll(Error::Cancelled);
   static_cast<void>(channel.writeRaw(DataView(frame)));
   edsJobRunning = false;
-  startRequest = nullptr;
+  startRequest = Request{};
   isStarted = false;
 }
 
-Request &Master::addNode(NodeId id, milliseconds delay, milliseconds responseTimeout) {
+Request Master::addNode(NodeId id, milliseconds delay, milliseconds responseTimeout) {
   Bytes p;
   p.push_back(kAddModeManual);
   putLe16(p, toLe16Param(delay));
@@ -189,60 +191,60 @@ Request &Master::addNode(NodeId id, milliseconds delay, milliseconds responseTim
   return send(Cmd::AddNode, IdKind::Node, id.value, DataView(p));
 }
 
-Request &Master::removeNode(NodeId id) {
+Request Master::removeNode(NodeId id) {
   return send(Cmd::RemoveNode, IdKind::Node, id.value);
 }
 
-Request &Master::removeAndResetNode(NodeId id) {
+Request Master::removeAndResetNode(NodeId id) {
   return send(Cmd::RemoveAndResetNode, IdKind::Node, id.value);
 }
 
-Request &Master::scan() {
+Request Master::scan() {
   Bytes p;  // весь диапазон 1..127
   p.push_back(0);
   p.push_back(0);
-  Request &r = send(Cmd::ScanNode, IdKind::None, 0, DataView(p));
+  Request r = send(Cmd::ScanNode, IdKind::None, 0, DataView(p));
   return r;
 }
 
-Request &Master::nodeList() {
-  Request &r = send(Cmd::GetNodeList, IdKind::None, 0);
+Request Master::nodeList() {
+  Request r = send(Cmd::GetNodeList, IdKind::None, 0);
   return r;
 }
 
-Request &Master::firmwareVersion() {
-  Request &r = send(Cmd::GetFirmwareVersion, IdKind::None, 0);
+Request Master::firmwareVersion() {
+  Request r = send(Cmd::GetFirmwareVersion, IdKind::None, 0);
   return r;
 }
 
-Request &Master::setListenOnly(bool enable) {
+Request Master::setListenOnly(bool enable) {
   Bytes p;
   p.push_back(static_cast<std::uint8_t>(enable ? 1 : 0));
   return send(Cmd::SetMasterMode, IdKind::None, 0, DataView(p));
 }
 
-Request &Master::masterMode() {
-  Request &r = send(Cmd::GetMasterMode, IdKind::None, 0);
+Request Master::masterMode() {
+  Request r = send(Cmd::GetMasterMode, IdKind::None, 0);
   return r;
 }
 
-Request &Master::canStatus() {
-  Request &r = send(Cmd::GetCanStatus, IdKind::Node, 0);
+Request Master::canStatus() {
+  Request r = send(Cmd::GetCanStatus, IdKind::Node, 0);
   return r;
 }
 
-Request &Master::sendSync(CobId cobId, milliseconds period, std::uint32_t times) {
+Request Master::sendSync(CobId cobId, milliseconds period, std::uint32_t times) {
   Bytes p;
   putLe16(p, toLe16Param(period));
   putLe32(p, times);
   return send(Cmd::SendSyncMsg, IdKind::Cob, cobId.value, DataView(p));
 }
 
-Request &Master::setPdoRemotePolling(const FixedArray<CobId, kMaxPdosPerPolling> &cobIds, milliseconds period) {
-  Request *result = nullptr;
+Request Master::setPdoRemotePolling(const FixedArray<CobId, kMaxPdosPerPolling> &cobIds, milliseconds period) {
+  Request result;
   const std::size_t n = cobIds.size();
   if (n == 0 || n > kMaxPdosPerPolling) {
-    result = &channel.reject(Error::InvalidArgument, Cmd::SetPdoRemotePolling);
+    result = channel.reject(Error::InvalidArgument, Cmd::SetPdoRemotePolling);
   } else {
     Bytes p;
     p.push_back(static_cast<std::uint8_t>(n));
@@ -250,16 +252,16 @@ Request &Master::setPdoRemotePolling(const FixedArray<CobId, kMaxPdosPerPolling>
       putLe16(p, cobIds[i].value);
     }
     putLe16(p, toLe16Param(period));
-    result = &send(Cmd::SetPdoRemotePolling, IdKind::None, 0, DataView(p));
+    result = send(Cmd::SetPdoRemotePolling, IdKind::None, 0, DataView(p));
   }
-  return *result;
+  return result;
 }
 
-Request &Master::readPdos(PdoRead &io) {
-  Request *result = nullptr;
+Request Master::readPdos(PdoRead &io) {
+  Request result;
   const std::size_t n = io.cobIds.size();
   if (n == 0 || n > kMaxPdosPerRead) {
-    result = &channel.reject(Error::InvalidArgument, Cmd::GetMultiPdoData);
+    result = channel.reject(Error::InvalidArgument, Cmd::GetMultiPdoData);
   } else {
     // (PDOCnt > 25 отсекается здесь, LEN кадра всегда согласован с телом)
     Bytes p;
@@ -268,9 +270,9 @@ Request &Master::readPdos(PdoRead &io) {
       putLe16(p, io.cobIds[i].value);
     }
     io.results.clear();
-    result = &send(Cmd::GetMultiPdoData, IdKind::None, 0, DataView(p));
+    result = send(Cmd::GetMultiPdoData, IdKind::None, 0, DataView(p));
   }
-  return *result;
+  return result;
 }
 
 void Master::setEventSink(EventSink sink, void *ctx) {
@@ -280,15 +282,22 @@ void Master::setEventSink(EventSink sink, void *ctx) {
 std::size_t Master::poll() {
   const std::size_t events = channel.poll();
 
-  if (startRequest != nullptr && startRequest->ready()) {
-    if (startRequest->ok()) {
-      isStarted = true;
-      channel.setKeepAliveEnabled(true);
-    } else {
-      lastError = startRequest->error();
+  if (startRequest.link != nullptr) {
+    if (startRequest.state() == Request::State::Free) {
+      // запрос start() освободили до ответа — сеанс не открыт
+      lastError = Error::Cancelled;
       selfId = NodeId{0};
+      startRequest = Request{};
+    } else if (startRequest.ready()) {
+      if (startRequest.ok()) {
+        isStarted = true;
+        channel.setKeepAliveEnabled(true);
+      } else {
+        lastError = startRequest.error();
+        selfId = NodeId{0};
+      }
+      startRequest = Request{};
     }
-    startRequest = nullptr;
   }
   stepEdsJob();
   return events;
@@ -336,7 +345,7 @@ void Master::edsPdo(const EdsFile &eds, std::uint16_t base, PdoDirection dir, Pd
   // иначе PDO выключен (cobId == 0) или COB-ID вне 11 бит — пропускается
 }
 
-Request &Master::installPdoFrame(NodeId node, const PdoMapping &m) {
+Request Master::installPdoFrame(NodeId node, const PdoMapping &m) {
   Bytes p;
   putLe16(p, m.cobId.value);
   p.push_back(static_cast<std::uint8_t>(m.direction));
@@ -350,9 +359,9 @@ Request &Master::installPdoFrame(NodeId node, const PdoMapping &m) {
   return channel.send(Cmd::InstallPdoList, IdKind::Node, node.value, DataView(p));
 }
 
-Request *Master::configureFromEds(NodeId id, const EdsFile &eds, milliseconds delay, milliseconds responseTimeout) {
+Request Master::configureFromEds(NodeId id, const EdsFile &eds, milliseconds delay, milliseconds responseTimeout) {
   lastError = Error::None;
-  Request *result = nullptr;
+  Request result;
   if (!eds.valid() || !id.valid()) {
     lastError = Error::InvalidArgument;
   } else if (!isStarted) {
@@ -360,18 +369,22 @@ Request *Master::configureFromEds(NodeId id, const EdsFile &eds, milliseconds de
   } else if (edsJobRunning) {
     lastError = Error::Busy;
   } else {
-    result = channel.begin();
-    if (result == nullptr) {
+    Request *handle = channel.begin();
+    if (handle == nullptr) {
       lastError = Error::PoolExhausted;
     } else {
       edsJob = EdsJob{};
-      edsJob.handle = result;
+      edsJob.handle = handle;
       edsJob.eds = &eds;
       edsJob.node = id;
       edsJob.delay = delay;
       edsJob.responseTimeout = responseTimeout;
       edsJobRunning = true;
+      result = *handle;
     }
+  }
+  if (result.slot == nullptr) {
+    result = channel.reject(lastError, static_cast<Cmd>(0));  // класс 0 — как у ручного запроса
   }
   return result;
 }
@@ -398,16 +411,19 @@ void Master::pdoEdsStep(EdsJob &job, PdoDirection dir, EdsStep &step) {
   }
   if (has) {
     m.number = static_cast<std::uint16_t>(i + 1u);
-    step.request = &installPdoFrame(job.node, m);
+    step.request = installPdoFrame(job.node, m);
+    step.hasRequest = true;
   }
 }
 
 void Master::nextEdsStep(EdsJob &job, EdsStep &step) {
-  step.request = nullptr;
+  step.request = Request{};
+  step.hasRequest = false;
   step.finished = false;
   switch (job.step) {
     case EdsStepNo::AddNode:
-      step.request = &addNode(job.node, job.delay, job.responseTimeout);
+      step.request = addNode(job.node, job.delay, job.responseTimeout);
+      step.hasRequest = true;
       job.step = EdsStepNo::NmtStart;
       break;
 
@@ -418,7 +434,8 @@ void Master::nextEdsStep(EdsJob &job, EdsStep &step) {
         finishEds(job, Error::InvalidArgument, 0);
         step.finished = true;
       } else {
-        step.request = &node(job.node).nmt(NmtCommand::Start);
+        step.request = node(job.node).nmt(NmtCommand::Start);
+        step.hasRequest = true;
         job.step = EdsStepNo::Sync;
       }
       break;
@@ -433,7 +450,8 @@ void Master::nextEdsStep(EdsJob &job, EdsStep &step) {
           finishEds(job, Error::InvalidArgument, 0);
           step.finished = true;
         } else {
-          step.request = &node(job.node).listSyncId(CobId{static_cast<std::uint16_t>(v)});
+          step.request = node(job.node).listSyncId(CobId{static_cast<std::uint16_t>(v)});
+          step.hasRequest = true;
         }
       }
       break;
@@ -448,7 +466,8 @@ void Master::nextEdsStep(EdsJob &job, EdsStep &step) {
           finishEds(job, Error::InvalidArgument, 0);
           step.finished = true;
         } else if (v >= 1 && v <= kEdsMaxCobId) {
-          step.request = &node(job.node).listEmcyId(CobId{static_cast<std::uint16_t>(v)});
+          step.request = node(job.node).listEmcyId(CobId{static_cast<std::uint16_t>(v)});
+          step.hasRequest = true;
         }
       }
       break;
@@ -476,15 +495,15 @@ void Master::stepEdsJob() {
       EdsJob &job = edsJob;
 
       // Оценить завершённый подзапрос.
-      if (job.sub != nullptr) {
-        if (!job.sub->ready()) {
+      if (job.sub.slot != nullptr) {
+        if (!job.sub.ready()) {
           running = false;  // ждём ответ устройства
         } else {
-          const bool ok = job.sub->ok();
-          const Error err = job.sub->error();
-          const std::uint8_t st = job.sub->status();
-          job.sub->release();
-          job.sub = nullptr;
+          const bool ok = job.sub.ok();
+          const Error err = job.sub.error();
+          const std::uint8_t st = job.sub.status();
+          job.sub.release();
+          job.sub = Request{};
           if (!ok) {
             finishEds(job, err, st);
             running = false;
@@ -498,7 +517,7 @@ void Master::stepEdsJob() {
         nextEdsStep(job, step);
         if (step.finished) {
           running = false;  // цепочка завершена
-        } else if (step.request != nullptr) {
+        } else if (step.hasRequest) {
           job.sub = step.request;
         }
       }
@@ -510,25 +529,25 @@ void Master::stepEdsJob() {
 // Node                                                                     //
 //=========================================================================//
 
-Request &Node::nmt(NmtCommand command) {
+Request Node::nmt(NmtCommand command) {
   Bytes p;
   p.push_back(static_cast<std::uint8_t>(command));
   return master.send(Cmd::NmtChangeState, IdKind::Node, self.value, DataView(p));
 }
 
-Request &Node::nmtState() {
-  Request &r = master.send(Cmd::NmtGetState, IdKind::Node, self.value);
+Request Node::nmtState() {
+  Request r = master.send(Cmd::NmtGetState, IdKind::Node, self.value);
   return r;
 }
 
-Request &Node::startHeartbeat(milliseconds produceTime, milliseconds consumeTime) {
+Request Node::startHeartbeat(milliseconds produceTime, milliseconds consumeTime) {
   Bytes p;
   putLe16(p, toLe16Param(produceTime));
   putLe16(p, toLe16Param(consumeTime));
   return master.send(Cmd::NmtHeartbeat, IdKind::Node, self.value, DataView(p));
 }
 
-Request &Node::startGuarding(milliseconds guardTime, std::uint8_t lifeTime) {
+Request Node::startGuarding(milliseconds guardTime, std::uint8_t lifeTime) {
   Bytes p;
   putLe16(p, toLe16Param(guardTime));
   p.push_back(lifeTime);
@@ -539,67 +558,67 @@ SdoObject Node::sdo(std::uint16_t index, std::uint8_t sub) const {
   return SdoObject(master, self, ObjectIndex{index, sub});
 }
 
-Request &Node::setResponseTiming(milliseconds delay, milliseconds responseTimeout) {
+Request Node::setResponseTiming(milliseconds delay, milliseconds responseTimeout) {
   Bytes p;
   putLe16(p, toLe16Param(delay));
   putLe16(p, toLe16Param(responseTimeout));
   return master.send(Cmd::DelayAndResponseTimeout, IdKind::Node, self.value, DataView(p));
 }
 
-Request &Node::listSyncId(CobId cobId) {
+Request Node::listSyncId(CobId cobId) {
   return master.send(Cmd::SetSyncList, IdKind::Node, self.value, DataView(cobParams(cobId)));
 }
 
-Request &Node::setSyncId(CobId cobId) {
+Request Node::setSyncId(CobId cobId) {
   return master.send(Cmd::ChangeSyncId, IdKind::Node, self.value, DataView(cobParams(cobId)));
 }
 
-Request &Node::syncId() {
-  Request &r = master.send(Cmd::GetSyncId, IdKind::Node, self.value);
+Request Node::syncId() {
+  Request r = master.send(Cmd::GetSyncId, IdKind::Node, self.value);
   return r;
 }
 
-Request &Node::listEmcyId(CobId cobId) {
+Request Node::listEmcyId(CobId cobId) {
   return master.send(Cmd::SetEmcyList, IdKind::Node, self.value, DataView(cobParams(cobId)));
 }
 
-Request &Node::setEmcyId(CobId cobId) {
+Request Node::setEmcyId(CobId cobId) {
   return master.send(Cmd::ChangeEmcyId, IdKind::Node, self.value, DataView(cobParams(cobId)));
 }
 
-Request &Node::emcyId() {
-  Request &r = master.send(Cmd::GetEmcyId, IdKind::Node, self.value);
+Request Node::emcyId() {
+  Request r = master.send(Cmd::GetEmcyId, IdKind::Node, self.value);
   return r;
 }
 
-Request &Node::lastEmcy() {
-  Request &r = master.send(Cmd::ReadLastEmcy, IdKind::Node, self.value);
+Request Node::lastEmcy() {
+  Request r = master.send(Cmd::ReadLastEmcy, IdKind::Node, self.value);
   return r;
 }
 
-Request &Node::pdoIds(PdoDirection direction) {
+Request Node::pdoIds(PdoDirection direction) {
   const Cmd cmd = direction == PdoDirection::Rx ? Cmd::GetRxPdoId : Cmd::GetTxPdoId;
-  Request &r = master.send(cmd, IdKind::Node, self.value);
+  Request r = master.send(cmd, IdKind::Node, self.value);
   return r;
 }
 
-Request &Node::installPdo(const PdoMapping &mapping) {
-  Request *result = nullptr;
+Request Node::installPdo(const PdoMapping &mapping) {
+  Request result;
   if (mapping.entries.size() > kMaxPdoEntries) {
-    result = &master.reject(Error::LimitExceeded, Cmd::InstallPdoList);
+    result = master.reject(Error::LimitExceeded, Cmd::InstallPdoList);
   } else {
-    result = &master.installPdoFrame(self, mapping);
+    result = master.installPdoFrame(self, mapping);
   }
-  return *result;
+  return result;
 }
 
-Request &Node::removePdo(CobId cobId, std::uint8_t entry) {
+Request Node::removePdo(CobId cobId, std::uint8_t entry) {
   Bytes p = cobParams(cobId);
   p.push_back(entry);
   return master.send(Cmd::RemovePdoList, IdKind::Node, self.value, DataView(p));
 }
 
-Request &Node::definePdoEntry(CobId cobId, PdoDirection dir, std::uint8_t entry, std::uint32_t value) {
+Request Node::definePdoEntry(CobId cobId, PdoDirection dir, std::uint8_t entry, std::uint32_t value) {
   // В кадр идёт node-id, запись ожидания и отмена — по COB-ID.
   Bytes p = cobParams(cobId);
   p.push_back(static_cast<std::uint8_t>(dir));
@@ -612,19 +631,19 @@ Request &Node::definePdoEntry(CobId cobId, PdoDirection dir, std::uint8_t entry,
 // SdoObject                                                               //
 //=========================================================================//
 
-Request &SdoObject::read() {
+Request SdoObject::read() {
   Bytes p;
   putLe16(p, obj.index);
   p.push_back(obj.sub);
   // Link уже отрезал заголовок [flag][idx][sub]; abort -> Error::Aborted.
-  Request &r = master.send(Cmd::SdoRead, IdKind::Node, nodeId.value, DataView(p));
+  Request r = master.send(Cmd::SdoRead, IdKind::Node, nodeId.value, DataView(p));
   return r;
 }
 
-Request &SdoObject::write(DataView data) {
-  Request *result = nullptr;
+Request SdoObject::write(DataView data) {
+  Request result;
   if (data.size() > kMaxSdoWrite) {
-    result = &master.reject(Error::LimitExceeded, Cmd::SdoWrite);
+    result = master.reject(Error::LimitExceeded, Cmd::SdoWrite);
   } else {
     Bytes p;
     putLe16(p, obj.index);
@@ -633,12 +652,12 @@ Request &SdoObject::write(DataView data) {
     for (std::size_t i = 0; i < data.size(); i++) {
       p.push_back(data[i]);
     }
-    result = &master.send(Cmd::SdoWrite, IdKind::Node, nodeId.value, DataView(p));
+    result = master.send(Cmd::SdoWrite, IdKind::Node, nodeId.value, DataView(p));
   }
-  return *result;
+  return result;
 }
 
-Request &SdoObject::abort(std::uint32_t code) {
+Request SdoObject::abort(std::uint32_t code) {
   Bytes p;
   putLe16(p, obj.index);
   p.push_back(obj.sub);
@@ -650,12 +669,12 @@ Request &SdoObject::abort(std::uint32_t code) {
 // Pdo                                                                      //
 //=========================================================================//
 
-Request &Pdo::readLast() {
-  Request &r = master.send(Cmd::GetPdoLastData, IdKind::Cob, cob.value);
+Request Pdo::readLast() {
+  Request r = master.send(Cmd::GetPdoLastData, IdKind::Cob, cob.value);
   return r;
 }
 
-Request &Pdo::write(DataView data, std::uint8_t offset) {
+Request Pdo::write(DataView data, std::uint8_t offset) {
   return master.send(Cmd::PdoWrite, IdKind::Cob, cob.value, DataView(pdoWriteParams(data, offset, 0x00)));
 }
 
@@ -663,10 +682,10 @@ bool Pdo::writeFast(DataView data, std::uint8_t offset) {
   return master.sendUnconfirmed(Cmd::PdoWrite, cob.value, DataView(pdoWriteParams(data, offset, 0x01)));
 }
 
-Request &Pdo::remote() {
+Request Pdo::remote() {
   Bytes p;
   p.push_back(0x00);
-  Request &r = master.send(Cmd::PdoRemote, IdKind::Cob, cob.value, DataView(p));
+  Request r = master.send(Cmd::PdoRemote, IdKind::Cob, cob.value, DataView(p));
   return r;
 }
 
@@ -676,31 +695,31 @@ bool Pdo::remoteFast() {
   return master.sendUnconfirmed(Cmd::PdoRemote, cob.value, DataView(p));
 }
 
-Request &Pdo::setTxType(std::uint8_t txType) {
+Request Pdo::setTxType(std::uint8_t txType) {
   Bytes p;
   p.push_back(txType);
   return master.send(Cmd::PdoTxType, IdKind::Cob, cob.value, DataView(p));
 }
 
-Request &Pdo::setEventTimer(milliseconds timer) {
+Request Pdo::setEventTimer(milliseconds timer) {
   Bytes p;
   putLe16(p, toLe16Param(timer));
   return master.send(Cmd::PdoEventTimer, IdKind::Cob, cob.value, DataView(p));
 }
 
-Request &Pdo::setInhibitTime(milliseconds time) {
+Request Pdo::setInhibitTime(milliseconds time) {
   Bytes p;
   putLe16(p, toLe16Param(time));
   return master.send(Cmd::PdoInhibitTime, IdKind::Cob, cob.value, DataView(p));
 }
 
-Request &Pdo::setUsedEntries(std::uint8_t entry) {
+Request Pdo::setUsedEntries(std::uint8_t entry) {
   Bytes p;
   p.push_back(entry);
   return master.send(Cmd::PdoUseEntry, IdKind::Cob, cob.value, DataView(p));
 }
 
-Request &Pdo::changeId(CobId newId) {
+Request Pdo::changeId(CobId newId) {
   Bytes p;
   putLe16(p, cob.value);
   putLe16(p, newId.value);
@@ -708,8 +727,8 @@ Request &Pdo::changeId(CobId newId) {
   return master.send(Cmd::ChangePdoId, IdKind::None, newId.value, DataView(p));
 }
 
-Request &Pdo::info() {
-  Request &r = master.send(Cmd::GetPdoMapInfo, IdKind::Cob, cob.value);
+Request Pdo::info() {
+  Request r = master.send(Cmd::GetPdoMapInfo, IdKind::Cob, cob.value);
   return r;
 }
 

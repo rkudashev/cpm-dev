@@ -81,16 +81,24 @@ class Link {
   // Дескриптор запроса для пользователя: канал + слот. Состояние запроса
   // читается здесь, а не повторным вызовом функции API.
   //
-  // Жизненный цикл: Link::send() занимает свободный дескриптор из пула ->
-  // Pending -> Done (ошибка и статус — поля) -> release() возвращает в пул.
-  // Ссылка на Request действительна до release(); дескрипторы в пуле не
-  // перемещаются в памяти, пока жив Link.
+  // Дескриптор по значению (два указателя + код отказа): методы фасада
+  // возвращают его копией. Жизненный цикл: Link::send() занимает свободный
+  // дескриптор из пула -> Pending -> Done (ошибка и статус — поля) ->
+  // release() возвращает в пул. Отказ до отправки (порт закрыт, пул занят,
+  // лимит кадра, не стартовано) — дескриптор без слота: сразу ready(),
+  // ошибка и команда — в его собственных полях; release() ничего не делает.
+  // Копия разделяет слот с оригиналом: release() любой копии освобождает его.
+  // Пока Link жив, слоты в пуле не перемещаются.
   struct Request {
     using State = Link::RequestState;
 
     Link *link = nullptr;
-    RequestSlot *slot = nullptr;
+    RequestSlot *slot = nullptr;  // nullptr — отказ без слота
+    Error detachedError = Error::None;
+    Cmd detachedCmd = Cmd::Shutdown;
 
+    // Pending, пока идёт обмен; Done — ответ получен или запрос отменён;
+    // Free — слот уже освобождён release(). Без слота — Done.
     State state() const;
     bool ready() const;
     // Ответ получен, библиотечных ошибок нет и устройство вернуло статус 0.
@@ -116,7 +124,9 @@ class Link {
     // Error::Cancelled. Готовый запрос не меняет.
     void cancel();
 
-    // Вернуть дескриптор в пул. После этого ссылка недействительна.
+    // Вернуть слот в пул (Pending-запрос предварительно отменяется). Для отказа без
+    // слота и после повторного вызова — ничего не делает; после release()
+    // state() == Free, данные недоступны.
     void release();
   };
 
@@ -131,12 +141,16 @@ class Link {
 
   static constexpr std::uint16_t kMatchFrameId = 0xFFFF;
 
-  // Отправить команду {':', LEN, cls, id, params} и занять дескриптор.
-  // При ошибке записи или исчерпанном пуле возвращается уже готовый запрос с
-  // соответствующей error(). Не блокирует. matchId отличает id сопоставления
-  // от id в кадре (нужно, когда класс COB-ID-овый, а в кадр идёт node-id).
-  Request &send(Cmd cmd, IdKind idKind, std::uint16_t id, DataView params = DataView{},
-                std::uint16_t matchId = kMatchFrameId);
+  // Отправить команду {':', LEN, cls, id, params} и занять дескриптор. Не
+  // блокирует; результат — по значению. При закрытом порте, исчерпанном пуле
+  // или лимите кадра — готовый запрос без слота с соответствующей error().
+  // matchId отличает id сопоставления от id в кадре (нужно, когда класс
+  // COB-ID-овый, а в кадр идёт node-id).
+  Request send(Cmd cmd, IdKind idKind, std::uint16_t id, DataView params = DataView{},
+               std::uint16_t matchId = kMatchFrameId);
+
+  // Уже готовый запрос с ошибкой — ответ, когда команду отправить нельзя.
+  Request reject(Error error, Cmd cmd = Cmd::Shutdown);
 
   // Записать кадр целиком (без записи ожидания): рукопожатие, 0x03, 0x60...
   bool writeRaw(DataView frame);
@@ -168,8 +182,6 @@ class Link {
   void complete(Request &r, Error error, std::uint8_t status = 0);
 
   // Уже завершённый запрос с ошибкой — ответ, когда команду отправить нельзя.
-  Request &reject(Error error, Cmd cmd = Cmd::Shutdown);
-
   // Кадр отмены для класса/идентификатора. false — у класса нет кадра отмены.
   static bool buildCancelFrame(Bytes &out, std::uint8_t cls, IdKind idKind, std::uint16_t id);
 
@@ -203,8 +215,6 @@ class Link {
 
   std::array<RequestSlot, kPoolSize> slots;
   std::array<Request, kPoolSize> pool;
-  RequestSlot rejectedSlot;  // слот reject(): вне пула, release() ничего не делает
-  Request rejected;          // ответ send() при исчерпанном пуле / ошибке записи
   std::size_t pendingRequests = 0;
 
   std::array<FixedArray<std::uint8_t, kSdoDataMax>, kSdoBufferCount> sdoBuffers;

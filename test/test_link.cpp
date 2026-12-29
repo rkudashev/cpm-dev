@@ -70,6 +70,13 @@ struct Rig {
     }
     return r;
   }
+
+  // То же для временного дескриптора: g.settle(link.send(...)).
+  Request settle(Request &&r, std::size_t max = 50) {
+    Request v = r;
+    settle(v, max);
+    return v;
+  }
 };
 
 // --- исходящие кадры -------------------------------------------------------
@@ -77,7 +84,7 @@ struct Rig {
 void linkSendBuildsCommandAndCancelFrames(TestContext &t) {
   Rig g;
   Bytes params = bytes({0x00, 0x0A, 0x01});
-  Request &r = g.link.send(Cmd::SdoRead, IdKind::Node, 5, DataView(params));
+  Request r = g.link.send(Cmd::SdoRead, IdKind::Node, 5, DataView(params));
   check(t, !r.ready(), "запрос в полёте");
   checkEq<std::size_t>(t, g.link.pendingCount(), 1, "один в полёте");
   g.dev.step();
@@ -168,7 +175,7 @@ void linkOptionCancelAfterSendOff(TestContext &t) {
 
 void linkStatusOkCompletesRequest(TestContext &t) {
   Rig g;
-  Request &r = g.settle(g.link.send(Cmd::NmtChangeState, IdKind::Node, 7, DataView(bytes({1}))));
+  Request r = g.settle(g.link.send(Cmd::NmtChangeState, IdKind::Node, 7, DataView(bytes({1}))));
   check(t, r.ready(), "запрос готов");
   check(t, r.ok(), "успех");
   checkEq<int>(t, e(r.error()), e(Error::None), "нет ошибки");
@@ -179,7 +186,7 @@ void linkStatusOkCompletesRequest(TestContext &t) {
 void linkDeviceStatusIsReturned(TestContext &t) {
   Rig g;
   g.dev.setStatus(0x0A, 9);  // статус устройства, например «узел не отвечает»
-  Request &r = g.settle(g.link.send(Cmd::AddNode, IdKind::Node, 7, DataView(bytes({2, 0, 0, 0, 0}))));
+  Request r = g.settle(g.link.send(Cmd::AddNode, IdKind::Node, 7, DataView(bytes({2, 0, 0, 0, 0}))));
   check(t, r.ready(), "запрос готов");
   check(t, !r.ok(), "не успех");
   checkEq<int>(t, e(r.error()), e(Error::None), "не ошибка библиотеки — слово устройства");
@@ -189,7 +196,7 @@ void linkDeviceStatusIsReturned(TestContext &t) {
 void linkProcessingStatusKeepsWaitingAndCancels(TestContext &t) {
   Rig g;
   g.dev.setStatus(0x0A, 0x28);  // '(' — выполняется
-  Request &r = g.link.send(Cmd::AddNode, IdKind::Node, 7, DataView(bytes({2, 0, 0, 0, 0})));
+  Request r = g.link.send(Cmd::AddNode, IdKind::Node, 7, DataView(bytes({2, 0, 0, 0, 0})));
   g.spin(2);  // spin 1: устройство отвечает '('; spin 2: библиотека читает и шлёт отмену
   check(t, !r.ready(), "'(' не завершает запрос");
   checkEq<std::size_t>(t, g.dev.cancels.size(), 2, "после отправки + на '('");
@@ -206,7 +213,7 @@ void linkProcessingStatusKeepsWaitingAndCancels(TestContext &t) {
 
 void linkTimeout(TestContext &t) {
   Rig g;
-  Request &r = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
+  Request r = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
   g.dev.answer = false;
   g.clock.ms = 999;
   g.spin(1);
@@ -221,8 +228,8 @@ void linkTimeout(TestContext &t) {
 void linkMatchesConcurrentRequestsById(TestContext &t) {
   Rig g;
   g.dev.answer = false;
-  Request &a = g.link.send(Cmd::NmtGetState, IdKind::Node, 3);
-  Request &b = g.link.send(Cmd::NmtGetState, IdKind::Node, 9);
+  Request a = g.link.send(Cmd::NmtGetState, IdKind::Node, 3);
+  Request b = g.link.send(Cmd::NmtGetState, IdKind::Node, 9);
   g.port.feed(DataView(dataFrame(0x0F, 9, DataView(bytes({5})))));  // сначала отвечает узел 9
   g.link.poll();
   check(t, !a.ready(), "узел 3 ещё ждёт");
@@ -239,7 +246,7 @@ void linkMatchesConcurrentRequestsById(TestContext &t) {
 void linkUnmatchedReplyIsDropped(TestContext &t) {
   Rig g;
   g.dev.answer = false;
-  Request &a = g.link.send(Cmd::NmtGetState, IdKind::Node, 3);
+  Request a = g.link.send(Cmd::NmtGetState, IdKind::Node, 3);
   g.link.send(Cmd::NmtGetState, IdKind::Node, 9);
   g.port.feed(DataView(dataFrame(0x0F, 5, DataView(bytes({1})))));  // два запроса класса, id ни одному не подходит
   g.link.poll();
@@ -250,7 +257,7 @@ void linkUnmatchedReplyIsDropped(TestContext &t) {
 void linkSingleRequestMatchesAnyId(TestContext &t) {
   Rig g;
   // Класс 0x05 уходит без id, устройство отвечает с id = node-id мастера.
-  Request &r = g.link.send(Cmd::GetFirmwareVersion, IdKind::None, 0);
+  Request r = g.link.send(Cmd::GetFirmwareVersion, IdKind::None, 0);
   g.port.feed(DataView(dataFrame(0x05, 0, DataView(bytes({0x01, 0x02})))));
   g.link.poll();
   check(t, r.ready(), "готово");
@@ -262,7 +269,7 @@ void linkCobDataFrameHas4ByteHeader(TestContext &t) {
   Rig g;
   Bytes reply = dataPayload(0x31, 0x0205, DataView(bytes({0xDE, 0xAD})));
   g.dev.on(0x31, &replyBytes, &reply);
-  Request &r = g.settle(g.link.send(Cmd::PdoRemote, IdKind::Cob, 0x0205, DataView(bytes({0x00}))));
+  Request r = g.settle(g.link.send(Cmd::PdoRemote, IdKind::Cob, 0x0205, DataView(bytes({0x00}))));
   check(t, r.ready(), "готово");
   check(t, r.ok(), "успех");
   check(t, r.data() == DataView(bytes({0xDE, 0xAD})), "4-байтный заголовок отрезан");
@@ -271,7 +278,7 @@ void linkCobDataFrameHas4ByteHeader(TestContext &t) {
 void linkShortReplyIsBadReply(TestContext &t) {
   Rig g;
   g.dev.answer = false;
-  Request &r = g.link.send(Cmd::PdoRemote, IdKind::Cob, 0x0205, DataView(bytes({0x00})));
+  Request r = g.link.send(Cmd::PdoRemote, IdKind::Cob, 0x0205, DataView(bytes({0x00})));
   g.port.feed(DataView(frameOf(DataView(bytes({0x31, 0x05, 0x02})))));  // короче 4-байтного заголовка
   g.link.poll();
   check(t, r.ready(), "готово");
@@ -285,7 +292,7 @@ void linkSdoReadTrimsHeader(TestContext &t) {
   // ": 0B 10 05 FF 43 0A 00 01 11 22 33 44" — expedited-ответ
   Bytes reply = bytes({0x10, 0x05, 0xFF, 0x43, 0x0A, 0x00, 0x01, 0x11, 0x22, 0x33, 0x44});
   g.dev.on(0x10, &replyBytes, &reply);
-  Request &r = g.settle(g.link.send(Cmd::SdoRead, IdKind::Node, 5, DataView(bytes({0x00, 0x0A, 0x01}))));
+  Request r = g.settle(g.link.send(Cmd::SdoRead, IdKind::Node, 5, DataView(bytes({0x00, 0x0A, 0x01}))));
   check(t, r.ready(), "готово");
   check(t, r.ok(), "успех");
   check(t, r.data() == DataView(bytes({0x11, 0x22, 0x33, 0x44})), "заголовок SDO отрезан");
@@ -295,7 +302,7 @@ void linkSdoAbort(TestContext &t) {
   Rig g;
   Bytes reply = bytes({0x10, 0x05, 0x80, 0x80, 0x20, 0x00, 0x01, 0x00, 0x00, 0x09, 0x06});
   g.dev.on(0x10, &replyBytes, &reply);
-  Request &r = g.settle(g.link.send(Cmd::SdoRead, IdKind::Node, 5, DataView(bytes({0x00, 0x20, 0x01}))));
+  Request r = g.settle(g.link.send(Cmd::SdoRead, IdKind::Node, 5, DataView(bytes({0x00, 0x20, 0x01}))));
   check(t, r.ready(), "готово");
   check(t, !r.ok(), "не успех");
   checkEq<int>(t, e(r.error()), e(Error::Aborted), "Aborted");
@@ -307,14 +314,14 @@ void linkSdoWriteAckAndAbort(TestContext &t) {
   Bytes ack = bytes({0x11, 0x05, 0xFF, 0x60, 0x10, 0x10, 0x03});
   g.dev.on(0x11, &replyBytes, &ack);
   Bytes params = bytes({0x10, 0x10, 0x03, 0x00, 0x00});
-  Request &ok = g.settle(g.link.send(Cmd::SdoWrite, IdKind::Node, 5, DataView(params)));
+  Request ok = g.settle(g.link.send(Cmd::SdoWrite, IdKind::Node, 5, DataView(params)));
   check(t, ok.ready(), "готово");
   check(t, ok.ok(), "успех");
   check(t, ok.data().empty(), "тело ответа на запись не возвращается");
 
   Bytes abort = bytes({0x11, 0x05, 0x80, 0x80, 0x10, 0x10, 0x03, 0x00, 0x00, 0x09, 0x06});
   g.dev.on(0x11, &replyBytes, &abort);
-  Request &ab = g.settle(g.link.send(Cmd::SdoWrite, IdKind::Node, 5, DataView(params)));
+  Request ab = g.settle(g.link.send(Cmd::SdoWrite, IdKind::Node, 5, DataView(params)));
   checkEq<int>(t, e(ab.error()), e(Error::Aborted), "Aborted");
 }
 
@@ -358,7 +365,7 @@ void linkSdoSegmentedRead(TestContext &t) {
   fillExpected(s, 3000);
   g.dev.on(0x10, &emitNextSegment, &s);
   g.dev.onSegNext(&emitNextSegment, &s);
-  Request &r = g.link.send(Cmd::SdoRead, IdKind::Node, 5, DataView(bytes({0x00, 0x21, 0x02})));
+  Request r = g.link.send(Cmd::SdoRead, IdKind::Node, 5, DataView(bytes({0x00, 0x21, 0x02})));
   std::size_t turns = 0;
   while (!r.ready() && turns < 100) {
     g.spin();
@@ -376,7 +383,7 @@ void linkSdoSegmentedLimit(TestContext &t) {
   Rig g;
   Bytes reply = bytes({0x10, 0x05, 0xFF, 0x41, 0x21, 0x00, 0x02, 0x01, 0x00, 0x00, 0x01});  // total = 16 МиБ + 1
   g.dev.on(0x10, &replyBytes, &reply);
-  Request &r = g.settle(g.link.send(Cmd::SdoRead, IdKind::Node, 5));
+  Request r = g.settle(g.link.send(Cmd::SdoRead, IdKind::Node, 5));
   checkEq<int>(t, e(r.error()), e(Error::LimitExceeded), "LimitExceeded");
 }
 
@@ -384,7 +391,7 @@ void linkSdoSegmentOverflowIsBadReply(TestContext &t) {
   Rig g;
   Bytes reply = bytes({0x10, 0x05, 0xFF, 0x41, 0x21, 0x00, 0x02, 0x02, 0x00, 0x00, 0x00, 1, 2, 3});  // total = 2, данных 3
   g.dev.on(0x10, &replyBytes, &reply);
-  Request &r = g.settle(g.link.send(Cmd::SdoRead, IdKind::Node, 5));
+  Request r = g.settle(g.link.send(Cmd::SdoRead, IdKind::Node, 5));
   checkEq<int>(t, e(r.error()), e(Error::BadReply), "BadReply");
 }
 
@@ -394,13 +401,13 @@ void linkPdoLastDataAndNoData(TestContext &t) {
   Rig g;
   Bytes empty = dataPayload(0x38, 0x0205, DataView(bytes({0xFF})));
   g.dev.on(0x38, &replyBytes, &empty);
-  Request &none = g.settle(g.link.send(Cmd::GetPdoLastData, IdKind::Cob, 0x0205));
+  Request none = g.settle(g.link.send(Cmd::GetPdoLastData, IdKind::Cob, 0x0205));
   checkEq<int>(t, e(none.error()), e(Error::NoData), "NoData");
   check(t, none.data().empty(), "данных нет");
 
   Bytes full = dataPayload(0x38, 0x0205, DataView(bytes({0x01, 0xDE, 0xAD})));
   g.dev.on(0x38, &replyBytes, &full);
-  Request &r = g.settle(g.link.send(Cmd::GetPdoLastData, IdKind::Cob, 0x0205));
+  Request r = g.settle(g.link.send(Cmd::GetPdoLastData, IdKind::Cob, 0x0205));
   check(t, r.ok(), "успех");
   check(t, r.data() == DataView(bytes({0xDE, 0xAD})), "флаг IsNew снят");
 }
@@ -409,12 +416,12 @@ void linkEmcyLastAndNoData(TestContext &t) {
   Rig g;
   Bytes empty = bytes({0x1B, 0x05, 0x00, 0xFF});
   g.dev.on(0x1B, &replyBytes, &empty);
-  Request &none = g.settle(g.link.send(Cmd::ReadLastEmcy, IdKind::Node, 5));
+  Request none = g.settle(g.link.send(Cmd::ReadLastEmcy, IdKind::Node, 5));
   checkEq<int>(t, e(none.error()), e(Error::NoData), "NoData");
 
   Bytes full = bytes({0x1B, 0x05, 0x00, 0x01, 1, 2, 3, 4, 5, 6, 7, 8});
   g.dev.on(0x1B, &replyBytes, &full);
-  Request &r = g.settle(g.link.send(Cmd::ReadLastEmcy, IdKind::Node, 5));
+  Request r = g.settle(g.link.send(Cmd::ReadLastEmcy, IdKind::Node, 5));
   check(t, r.ok(), "успех");
   check(t, r.data() == DataView(bytes({1, 2, 3, 4, 5, 6, 7, 8})), "8 байт EMCY");
 }
@@ -503,7 +510,7 @@ void linkNextDueIn(TestContext &t) {
   Rig g;
   const long long never = cpm::milliseconds::max().count();
   checkEq<long long>(t, g.link.nextDueIn().count(), never, "ничего в полёте, keep-alive выключен — ждать нечего");
-  Request &r = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
+  Request r = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
   checkEq<long long>(t, g.link.nextDueIn().count(), 1000, "запрос в полёте — таймаут 1000 мс");
   g.clock.ms = 400;
   checkEq<long long>(t, g.link.nextDueIn().count(), 600, "через 400 мс осталось 600");
@@ -518,11 +525,39 @@ void linkNextDueIn(TestContext &t) {
   checkEq<long long>(t, g.link.nextDueIn().count(), never, "ручной запрос без таймаута — ждать нечего");
   manual->release();
   g.clock.ms = 5000;  // все сроки прошли
-  Request &late = g.link.send(Cmd::NmtGetState, IdKind::Node, 8);
+  Request late = g.link.send(Cmd::NmtGetState, IdKind::Node, 8);
   g.link.setKeepAliveEnabled(true);
   g.clock.ms = 6100;
   checkEq<long long>(t, g.link.nextDueIn().count(), 0, "срок прошёл — пора сразу");
   late.release();
+}
+
+// --- отказы без слота ---------------------------------------------------------
+
+void linkRejectsAreIndependent(TestContext &t) {
+  Rig g;
+  g.port.openFlag = false;
+  Request closed = g.link.send(Cmd::SdoRead, IdKind::Node, 7);
+  g.port.openFlag = true;
+  Bytes big;
+  for (std::size_t i = 0; i < cpm::kFramePayloadMax; i++) {
+    big.push_back(0);
+  }
+  Request tooLong = g.link.send(Cmd::NmtGetState, IdKind::Node, 7, DataView(big));
+  // раньше оба отказа ссылались на один общий объект: первый показывал ошибку второго
+  check(t, closed.slot == nullptr && closed.ready() && !closed.ok(), "PortClosed: готов, без слота");
+  checkEq<int>(t, e(closed.error()), e(Error::PortClosed), "первый отказ сохранил свою ошибку");
+  checkEq<int>(t, static_cast<int>(closed.cmd()), static_cast<int>(Cmd::SdoRead), "и свою команду");
+  checkEq<int>(t, e(tooLong.error()), e(Error::LimitExceeded), "второй отказ — своя ошибка");
+  checkEq<int>(t, static_cast<int>(tooLong.cmd()), static_cast<int>(Cmd::NmtGetState), "и своя команда");
+  closed.release();
+  closed.release();  // без слота и повторно — ничего не делает
+  checkEq<int>(t, e(closed.state()), e(Request::State::Done), "после release() отказ остаётся Done");
+  check(t, closed.data().empty(), "данных нет");
+  cpm::CobId cobId{0x77};
+  check(t, !closed.get(cobId) && cobId.value == 0x77, "get() у отказа — false, out не тронут");
+  Request copy = closed;  // копия разделяет состояние
+  checkEq<int>(t, e(copy.error()), e(Error::PortClosed), "копия того же отказа");
 }
 
 // --- Request::get -----------------------------------------------------------
@@ -530,7 +565,7 @@ void linkNextDueIn(TestContext &t) {
 void linkGetParsesAndRejectsBadResults(TestContext &t) {
   Rig g;
   // положительный разбор: кадр данных NmtGetState {0x0F, node, x, state}
-  Request &r = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
+  Request r = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
   g.port.feed(DataView(dataFrame(0x0F, 7, DataView(bytes({0x05})))));
   g.link.poll();
   cpm::NmtState state = cpm::NmtState::Unknown;
@@ -539,7 +574,7 @@ void linkGetParsesAndRejectsBadResults(TestContext &t) {
   r.release();
 
   // тело пустое — false, out не тронут
-  Request &empty = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
+  Request empty = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
   g.port.feed(DataView(dataFrame(0x0F, 7, DataView())));
   g.link.poll();
   state = cpm::NmtState::Operational;
@@ -549,7 +584,7 @@ void linkGetParsesAndRejectsBadResults(TestContext &t) {
   empty.release();
 
   // таймаут — false
-  Request &timedOut = g.link.send(Cmd::GetSyncId, IdKind::Node, 7);
+  Request timedOut = g.link.send(Cmd::GetSyncId, IdKind::Node, 7);
   g.clock.ms = 2000;
   g.link.poll();
   cpm::CobId cobId{0x123};
@@ -559,7 +594,7 @@ void linkGetParsesAndRejectsBadResults(TestContext &t) {
   timedOut.release();
 
   // статус устройства != 0 — false
-  Request &failed = g.link.send(Cmd::GetSyncId, IdKind::Node, 7);
+  Request failed = g.link.send(Cmd::GetSyncId, IdKind::Node, 7);
   g.port.feed(DataView(statusFrame(0x19, 7, 0x11)));
   g.link.poll();
   check(t, failed.ready() && !failed.get(cobId), "статус 0x11 — false");
@@ -567,7 +602,7 @@ void linkGetParsesAndRejectsBadResults(TestContext &t) {
 
   // неотправленный запрос — false
   g.port.openFlag = false;
-  Request &closed = g.link.send(Cmd::GetSyncId, IdKind::Node, 7);
+  Request closed = g.link.send(Cmd::GetSyncId, IdKind::Node, 7);
   check(t, closed.ready() && !closed.get(cobId), "PortClosed — false");
   g.port.openFlag = true;
 
@@ -575,7 +610,7 @@ void linkGetParsesAndRejectsBadResults(TestContext &t) {
   // заголовок {0x37, cob lo, cob hi, x}, затем PDONo=0x0100, Tx, TxType=0xFE, timer=100, 1 запись 0x60100208
   Bytes info = bytes({0x37, 0x01, 0x80, 0x00, 0x00, 0x01, 0x01, 0xFE, 0x64, 0x00, 0x01, 0x08, 0x02, 0x10, 0x60});
   g.port.feed(DataView(frameOf(DataView(info))));
-  Request &desc = g.link.send(Cmd::GetPdoMapInfo, IdKind::Cob, 0x8001);
+  Request desc = g.link.send(Cmd::GetPdoMapInfo, IdKind::Cob, 0x8001);
   g.link.poll();
   cpm::PdoMapping mapping;
   check(t, desc.get(mapping), "описание PDO разобрано");
@@ -591,18 +626,18 @@ void linkPoolExhaustionAndRelease(TestContext &t) {
   FakeClock clock;
   Link link{port, clock};
   port.openFlag = true;
-  Request *first = nullptr;
+  Request first;
   for (std::size_t i = 0; i < cpm::kPoolSize; i++) {
-    first = &link.send(Cmd::NmtGetState, IdKind::Node, static_cast<std::uint16_t>(i + 1));
+    first = link.send(Cmd::NmtGetState, IdKind::Node, static_cast<std::uint16_t>(i + 1));
   }
-  Request &extra = link.send(Cmd::NmtGetState, IdKind::Node, 99);
-  check(t, first != nullptr && !first->ready(), "запросы пула в полёте");
+  Request extra = link.send(Cmd::NmtGetState, IdKind::Node, 99);
+  check(t, first.slot != nullptr && !first.ready(), "запросы пула в полёте");
   check(t, extra.ready(), "сверх ёмкости — сразу готов");
   checkEq<int>(t, e(extra.error()), e(Error::PoolExhausted), "PoolExhausted");
-  first->release();  // Pending -> отменяется и освобождается
-  checkEq<int>(t, e(first->state()), e(Request::State::Free), "дескриптор свободен");
+  first.release();  // Pending -> отменяется и освобождается
+  checkEq<int>(t, e(first.state()), e(Request::State::Free), "дескриптор свободен");
   checkEq<std::size_t>(t, link.pendingCount(), cpm::kPoolSize - 1, "один освободился");
-  Request &d = link.send(Cmd::NmtGetState, IdKind::Node, 4);
+  Request d = link.send(Cmd::NmtGetState, IdKind::Node, 4);
   check(t, !d.ready(), "освободившийся дескриптор переиспользован");
 }
 
@@ -610,11 +645,11 @@ void linkPortClosedAndSendFailure(TestContext &t) {
   FakePort port;
   FakeClock clock;
   Link link{port, clock};
-  Request &closed = link.send(Cmd::NmtGetState, IdKind::Node, 1);
+  Request closed = link.send(Cmd::NmtGetState, IdKind::Node, 1);
   checkEq<int>(t, e(closed.error()), e(Error::PortClosed), "PortClosed");
   port.openFlag = true;
   port.failWrite = true;
-  Request &failed = link.send(Cmd::NmtGetState, IdKind::Node, 1);
+  Request failed = link.send(Cmd::NmtGetState, IdKind::Node, 1);
   check(t, failed.ready(), "готов");
   checkEq<int>(t, e(failed.error()), e(Error::SendFailed), "SendFailed");
   checkEq<std::size_t>(t, link.pendingCount(), 0, "ничего в полёте");
@@ -626,7 +661,7 @@ void linkParamLimit(TestContext &t) {
   for (std::size_t i = 0; i < 255; i++) {
     big.push_back(0);
   }
-  Request &r = g.link.send(Cmd::InstallPdoList, IdKind::Node, 7, DataView(big));
+  Request r = g.link.send(Cmd::InstallPdoList, IdKind::Node, 7, DataView(big));
   check(t, r.ready(), "готов");
   checkEq<int>(t, e(r.error()), e(Error::LimitExceeded), "LimitExceeded");
 }
@@ -634,7 +669,7 @@ void linkParamLimit(TestContext &t) {
 void linkUserCancel(TestContext &t) {
   Rig g;
   g.dev.answer = false;
-  Request &r = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
+  Request r = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
   g.dev.step();
   checkEq<std::size_t>(t, g.dev.cancels.size(), 1, "отмена после команды");
   r.cancel();
@@ -646,12 +681,12 @@ void linkUserCancel(TestContext &t) {
 
 struct SendProbe {
   Link *link = nullptr;
-  Request *second = nullptr;
+  Request second;
 };
 
 void onEventSend(const cpm::Event &, void *ctx) {
   SendProbe &p = *static_cast<SendProbe *>(ctx);
-  p.second = &p.link->send(Cmd::NmtGetState, IdKind::Node, 8);  // новый запрос из приёмника событий
+  p.second = p.link->send(Cmd::NmtGetState, IdKind::Node, 8);  // новый запрос из приёмника событий
 }
 
 void linkEventSinkMaySend(TestContext &t) {
@@ -661,11 +696,11 @@ void linkEventSinkMaySend(TestContext &t) {
   g.link.setEventSink(&onEventSend, &p);
   g.port.feed(DataView(frameOf(DataView(bytes({0x40, 0x00, 0x00, 0x40, 0x07})))));  // BootUp узла 7
   g.link.poll();
-  check(t, p.second != nullptr, "из приёмника событий отправлен запрос");
+  check(t, p.second.slot != nullptr, "из приёмника событий отправлен запрос");
   g.spin(3);
-  check(t, p.second != nullptr && p.second->ready() && p.second->ok(), "второй запрос завершён");
-  if (p.second != nullptr) {
-    p.second->release();
+  check(t, p.second.slot != nullptr && p.second.ready() && p.second.ok(), "второй запрос завершён");
+  if (p.second.slot != nullptr) {
+    p.second.release();
   }
 }
 
@@ -691,7 +726,7 @@ void linkManualRequestBeginComplete(TestContext &t) {
 void linkFragmentedInput(TestContext &t) {
   Rig g;
   g.port.readChunk = 1;  // по байту за чтение
-  Request &r = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
+  Request r = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
   g.dev.answer = false;
   g.port.feed(DataView(dataFrame(0x0F, 7, DataView(bytes({127})))));
   g.spin(1);
@@ -729,6 +764,7 @@ const TestCase kCases[] = {
     {"link_events_combined_mask_and_garbage_between_frames", &linkEventsCombinedMaskAndGarbageBetweenFrames},
     {"link_keep_alive_period", &linkKeepAlivePeriod},
     {"link_next_due_in", &linkNextDueIn},
+    {"link_rejects_are_independent", &linkRejectsAreIndependent},
     {"link_get_parses_and_rejects_bad_results", &linkGetParsesAndRejectsBadResults},
     {"link_pool_exhaustion_and_release", &linkPoolExhaustionAndRelease},
     {"link_port_closed_and_send_failure", &linkPortClosedAndSendFailure},

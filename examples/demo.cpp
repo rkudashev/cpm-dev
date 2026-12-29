@@ -53,7 +53,7 @@ void printEvent(const Event &e, void *) {
 }
 
 // Крутить обмен, пока запрос не завершится; false — ошибка (печатается).
-bool wait(Master &m, FakeDevice &dev, FakeClock &clock, Request &r, const char *what) {
+bool wait(Master &m, FakeDevice &dev, FakeClock &clock, Request r, const char *what) {
   std::size_t guard = 0;
   while (!r.ready() && guard < 500) {
     m.poll();
@@ -69,7 +69,7 @@ bool wait(Master &m, FakeDevice &dev, FakeClock &clock, Request &r, const char *
 }
 
 // wait() + release().
-bool settle(Master &m, FakeDevice &dev, FakeClock &clock, Request &r, const char *what) {
+bool settle(Master &m, FakeDevice &dev, FakeClock &clock, Request r, const char *what) {
   const bool ok = wait(m, dev, clock, r, what);
   r.release();
   return ok;
@@ -77,7 +77,7 @@ bool settle(Master &m, FakeDevice &dev, FakeClock &clock, Request &r, const char
 
 // wait() + разбор ответа в out + release().
 template <typename T>
-bool take(Master &m, FakeDevice &dev, FakeClock &clock, Request &r, T &out, const char *what) {
+bool take(Master &m, FakeDevice &dev, FakeClock &clock, Request r, T &out, const char *what) {
   const bool ok = wait(m, dev, clock, r, what) && r.get(out);
   r.release();
   return ok;
@@ -110,12 +110,12 @@ int main() {
   master.setEventSink(&printEvent, nullptr);
 
   std::printf("== start\n");
-  Request *start = master.start(NodeId{0}, cpm::BaudRate::k125k);
-  if (start == nullptr) {
-    std::printf("рукопожатие не прошло: %s\n", cpm::toString(master.error()));
+  Request start = master.start(NodeId{0}, cpm::BaudRate::k125k);
+  if (start.slot == nullptr) {
+    std::printf("рукопожатие не прошло: %s\n", cpm::toString(start.error()));
     return 1;
   }
-  settle(master, dev, clock, *start, "start");
+  settle(master, dev, clock, start, "start");
 
   const NodeId node{7};
   settle(master, dev, clock, master.addNode(node, 0ms, 300ms), "addNode");

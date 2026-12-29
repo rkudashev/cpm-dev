@@ -77,7 +77,8 @@ bool hasEvt(EvtMask mask, std::uint8_t bits) {
 //=========================================================================//
 
 Link::Request::State Link::Request::state() const {
-  return slot == nullptr ? State::Free : slot->state;
+  // Без слота (отказ до отправки) запрос считается завершённым.
+  return slot == nullptr ? State::Done : slot->state;
 }
 
 bool Link::Request::ready() const {
@@ -89,7 +90,7 @@ bool Link::Request::ok() const {
 }
 
 Error Link::Request::error() const {
-  return slot == nullptr ? Error::None : slot->error;
+  return slot == nullptr ? detachedError : slot->error;
 }
 
 std::uint8_t Link::Request::status() const {
@@ -97,7 +98,7 @@ std::uint8_t Link::Request::status() const {
 }
 
 Cmd Link::Request::cmd() const {
-  return slot == nullptr ? Cmd::Shutdown : slot->cmd;
+  return slot == nullptr ? detachedCmd : slot->cmd;
 }
 
 DataView Link::Request::data() const {
@@ -120,7 +121,7 @@ void Link::Request::cancel() {
 }
 
 void Link::Request::release() {
-  if (link != nullptr && slot != nullptr && slot != &link->rejectedSlot) {
+  if (link != nullptr && slot != nullptr) {
     if (slot->state == State::Pending) {
       cancel();
     }
@@ -145,16 +146,15 @@ Link::Link(ISerialPort &portRef, IClock &clockRef, LinkOptions opts)
     pool[i].link = this;
     pool[i].slot = &slots[i];
   }
-  rejected.link = this;
-  rejected.slot = &rejectedSlot;
 }
 
-Request &Link::reject(Error error, Cmd cmd) {
-  rejectedSlot = RequestSlot{};
-  rejectedSlot.state = RequestState::Done;
-  rejectedSlot.error = error;
-  rejectedSlot.cmd = cmd;
-  return rejected;
+Request Link::reject(Error error, Cmd cmd) {
+  // Отказ без слота: дескриптор по значению, у каждого вызова свой.
+  Request result;
+  result.link = this;
+  result.detachedError = error;
+  result.detachedCmd = cmd;
+  return result;
 }
 
 Request *Link::begin() {
@@ -239,23 +239,24 @@ Error Link::handshake() {
   return result;
 }
 
-Request &Link::send(Cmd cmd, IdKind idKind, std::uint16_t id, DataView params, std::uint16_t matchId) {
-  Request *result = nullptr;
+Request Link::send(Cmd cmd, IdKind idKind, std::uint16_t id, DataView params, std::uint16_t matchId) {
+  Request result;
   Bytes frame;
+  Request *free = nullptr;
   if (!port.isOpen()) {
-    result = &reject(Error::PortClosed, cmd);
+    result = reject(Error::PortClosed, cmd);
   } else if (!Frame::command(frame, static_cast<std::uint8_t>(cmd), idKind, id, params)) {
-    result = &reject(Error::LimitExceeded, cmd);
+    result = reject(Error::LimitExceeded, cmd);
   } else {
-    for (std::size_t i = 0; i < pool.size() && result == nullptr; i++) {
+    for (std::size_t i = 0; i < pool.size() && free == nullptr; i++) {
       if (slots[i].state == RequestState::Free) {
-        result = &pool[i];
+        free = &pool[i];
       }
     }
-    if (result == nullptr) {
-      result = &reject(Error::PoolExhausted, cmd);
+    if (free == nullptr) {
+      result = reject(Error::PoolExhausted, cmd);
     } else {
-      RequestSlot &s = *result->slot;
+      RequestSlot &s = *free->slot;
       s = RequestSlot{};
       s.cmd = cmd;
       s.id = matchId == kMatchFrameId ? id : matchId;
@@ -271,16 +272,17 @@ Request &Link::send(Cmd cmd, IdKind idKind, std::uint16_t id, DataView params, s
       } else if (options.cancelAfterSend && hasCancelFrame(static_cast<std::uint8_t>(cmd))) {
         // [особенность оригинала] кадр отмены сразу после команды; обязательность
         // для прошивки не проверена — отключается LinkOptions::cancelAfterSend.
-        if (!sendCancelFrame(*result)) {
+        if (!sendCancelFrame(*free)) {
           sendError = Error::SendFailed;
         }
       }
       if (sendError != Error::None) {
-        finish(*result, 0, sendError);
+        finish(*free, 0, sendError);
       }
+      result = *free;
     }
   }
-  return *result;
+  return result;
 }
 
 void Link::finish(Request &r, std::uint8_t status, Error error) {

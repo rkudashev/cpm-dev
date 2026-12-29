@@ -36,9 +36,9 @@ class SdoObject {
     return nodeId;
   }
 
-  Request &read();  // результат — request.get(SdoData &)
-  Request &write(DataView data);
-  Request &abort(std::uint32_t code);
+  Request read();  // результат — request.get(SdoData &)
+  Request write(DataView data);
+  Request abort(std::uint32_t code);
 
  private:
   Master &master;

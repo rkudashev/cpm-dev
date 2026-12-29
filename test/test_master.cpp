@@ -57,13 +57,10 @@ struct Rig {
   }
 
   bool start(NodeId self = NodeId{0}) {
-    Request *r = master.start(self, cpm::BaudRate::k125k);
-    bool ok = false;
-    if (r != nullptr) {
-      settle(*r);
-      ok = master.started();
-    }
-    return ok;
+    Request r = master.start(self, cpm::BaudRate::k125k);
+    settle(r);
+    r.release();
+    return master.started();
   }
 
   void spin(std::size_t n = 1) {
@@ -82,6 +79,14 @@ struct Rig {
     return r;
   }
 
+  // То же для временного дескриптора: g.take(master.x(), out).
+  template <typename T>
+  Request take(Request &&r, T &out) {
+    Request v = r;
+    take(v, out);
+    return v;
+  }
+
   Request &settle(Request &r, std::size_t max = 200) {
     std::size_t turns = 0;
     while (!r.ready() && turns < max) {
@@ -89,6 +94,13 @@ struct Rig {
       turns++;
     }
     return r;
+  }
+
+  // То же для временного дескриптора: g.settle(master.x()).
+  Request settle(Request &&r, std::size_t max = 200) {
+    Request v = r;
+    settle(v, max);
+    return v;
   }
 };
 
@@ -180,7 +192,7 @@ void masterStartWritesHandshakeThenInit(TestContext &t) {
   port.openFlag = true;
   clock.onSleep = &feedHandshakeReply;
   clock.ctx = &feeder;
-  check(t, m.start(NodeId{0}, cpm::BaudRate::k1000k) != nullptr, "start прошёл");
+  check(t, m.start(NodeId{0}, cpm::BaudRate::k1000k).slot != nullptr, "start прошёл");
   checkEq<std::size_t>(t, port.writes.size(), 2, "InitMaster и кадр отмены");  // InitMaster и кадр отмены
   check(t, port.writes.size() == 2 && port.writes[0] == bytes({0x3A, 0x03, 0x02, 0x00, 0x07}), "node 0, 1000k");
   check(t, port.writes.size() == 2 && port.writes[1] == bytes({0x3A, 0x03, 0x60, 0x02, 0x00}), "отмена InitMaster");
@@ -189,28 +201,29 @@ void masterStartWritesHandshakeThenInit(TestContext &t) {
 void masterStartHandshakeFailsWhenDeviceSilent(TestContext &t) {
   Rig g;
   g.clock.onSleep = nullptr;  // на рукопожатие никто не отвечает
-  Request *r = g.master.start(NodeId{0}, cpm::BaudRate::k125k);
-  check(t, r == nullptr, "start вернул nullptr");
+  Request r = g.master.start(NodeId{0}, cpm::BaudRate::k125k);
+  check(t, r.slot == nullptr && r.ready(), "start вернул готовый запрос без слота");
+  checkEq<int>(t, e(r.error()), e(Error::HandshakeFailed), "HandshakeFailed у запроса");
   checkEq<int>(t, e(g.master.error()), e(Error::HandshakeFailed), "HandshakeFailed");
   check(t, !g.master.started(), "не запущен");
 }
 
 void masterStartRejectsInvalidNode(TestContext &t) {
   Rig g;
-  Request *r = g.master.start(NodeId{200}, cpm::BaudRate::k125k);
-  check(t, r == nullptr, "start вернул nullptr");
-  checkEq<int>(t, e(g.master.error()), e(Error::InvalidArgument), "InvalidArgument");
+  Request r = g.master.start(NodeId{200}, cpm::BaudRate::k125k);
+  check(t, r.slot == nullptr && r.ready(), "start вернул готовый запрос без слота");
+  checkEq<int>(t, e(r.error()), e(Error::InvalidArgument), "InvalidArgument");
 }
 
 void masterNotStartedRejectsCommands(TestContext &t) {
   Rig g;
-  Request &r = g.master.addNode(NodeId{5});
+  Request r = g.master.addNode(NodeId{5});
   check(t, r.ready(), "сразу готов");
   checkEq<int>(t, e(r.error()), e(Error::NotStarted), "NotStarted");
   // команды с matchId и без id-байта идут тем же путём через Master::send
-  Request &entry = g.master.node(NodeId{5}).definePdoEntry(CobId{0x201}, cpm::PdoDirection::Rx, 1, 0x60000108);
+  Request entry = g.master.node(NodeId{5}).definePdoEntry(CobId{0x201}, cpm::PdoDirection::Rx, 1, 0x60000108);
   checkEq<int>(t, e(entry.error()), e(Error::NotStarted), "definePdoEntry до start");
-  Request &changed = g.master.pdo(CobId{0x201}).changeId(CobId{0x301});
+  Request changed = g.master.pdo(CobId{0x201}).changeId(CobId{0x301});
   checkEq<int>(t, e(changed.error()), e(Error::NotStarted), "changeId до start");
   checkEq<std::size_t>(t, g.port.writes.size(), 0, "ничего не отправлено");
 }
@@ -219,7 +232,7 @@ void masterShutdown(TestContext &t) {
   Rig g;
   g.start();
   g.dev.answer = false;
-  Request &pending = g.master.node(NodeId{5}).nmt(cpm::NmtCommand::Start);
+  Request pending = g.master.node(NodeId{5}).nmt(cpm::NmtCommand::Start);
   g.master.shutdown();
   check(t, !g.master.started(), "не запущен");
   check(t, !g.link.keepAliveEnabled(), "keep-alive выключен");
@@ -238,7 +251,7 @@ void masterShutdown(TestContext &t) {
 void masterAddNodeFrame(TestContext &t) {
   Rig g;
   g.start();
-  Request &r = g.settle(g.master.addNode(NodeId{7}, 50ms, 300ms));
+  Request r = g.settle(g.master.addNode(NodeId{7}, 50ms, 300ms));
   check(t, r.ok(), "успех");
   check(t, g.dev.last(0x0A) != nullptr && *g.dev.last(0x0A) == bytes({0x0A, 0x07, 0x02, 0x32, 0x00, 0x2C, 0x01}),
         "mode 2, delay 50, timeout 300");
@@ -250,7 +263,7 @@ void masterFirmwareVersionDecoded(TestContext &t) {
   Bytes reply = bytes({0x05, 0x00, 0x00, 0x01, 0x02});
   g.dev.on(0x05, &replyBytes, &reply);
   std::uint16_t v = 0;
-  Request &r = g.take(g.master.firmwareVersion(), v);
+  Request r = g.take(g.master.firmwareVersion(), v);
   check(t, r.ok(), "успех");
   checkEq<int>(t, v, 0x0201, "версия 0x0201");
 }
@@ -269,7 +282,7 @@ void masterScanDecodesBitmask(TestContext &t) {
   append(reply, DataView(mask));
   g.dev.on(0x08, &replyBytes, &reply);
   FixedArray<NodeId, cpm::kMaxNodeIds> out;
-  Request &r = g.take(g.master.scan(), out);
+  Request r = g.take(g.master.scan(), out);
   check(t, r.ok(), "успех");
   checkEq<std::size_t>(t, out.size(), 3, "три узла");
   if (out.size() == 3) {
@@ -286,7 +299,7 @@ void masterCanStatusFrameHasZeroId(TestContext &t) {
   Bytes reply = bytes({0x27, 0x00, 0x00, 0x00, 0x07, 0x00});
   g.dev.on(0x27, &replyBytes, &reply);
   std::uint8_t st = 0xFF;
-  Request &r = g.take(g.master.canStatus(), st);
+  Request r = g.take(g.master.canStatus(), st);
   check(t, r.ok(), "успех");
   checkEq<int>(t, st, 0x00, "статус CAN");
   check(t, g.dev.last(0x27) != nullptr && *g.dev.last(0x27) == bytes({0x27, 0x00}), "id 0");
@@ -296,10 +309,10 @@ void masterPollDueIn(TestContext &t) {
   Rig g;
   const long long never = cpm::milliseconds::max().count();
   checkEq<long long>(t, g.master.pollDueIn().count(), never, "до start — ждать нечего");
-  Request *r = g.master.start(NodeId{0}, cpm::BaudRate::k125k);
-  check(t, r != nullptr, "start прошёл");
+  Request r = g.master.start(NodeId{0}, cpm::BaudRate::k125k);
+  check(t, r.slot != nullptr, "start прошёл");
   checkEq<long long>(t, g.master.pollDueIn().count(), 1000, "InitMaster в полёте — таймаут");
-  g.settle(*r);
+  g.settle(r);
   const long long due = g.master.pollDueIn().count();
   check(t, due > 0 && due <= 5, "после start — период keep-alive");
   g.master.shutdown();
@@ -309,7 +322,7 @@ void masterPollDueIn(TestContext &t) {
 void masterListenOnlyFrame(TestContext &t) {
   Rig g;
   g.start();
-  Request &r = g.settle(g.master.setListenOnly(true));
+  Request r = g.settle(g.master.setListenOnly(true));
   check(t, r.ok(), "успех");
   check(t, g.dev.last(0x06) != nullptr && *g.dev.last(0x06) == bytes({0x06, 0x01}), ": 02 06 01");
 }
@@ -329,7 +342,7 @@ void masterSyncAndPollingFrames(TestContext &t) {
         "опрос двух PDO каждые 20 мс");
 
   ids.clear();
-  Request &bad = g.master.setPdoRemotePolling(ids, 20ms);
+  Request bad = g.master.setPdoRemotePolling(ids, 20ms);
   check(t, bad.ready(), "сразу готов");
   checkEq<int>(t, e(bad.error()), e(Error::InvalidArgument), "пустой список — InvalidArgument");
 }
@@ -343,7 +356,7 @@ void masterReadPdosDecodes(TestContext &t) {
   PdoRead io;
   io.cobIds.push_back(CobId{0x185});
   io.cobIds.push_back(CobId{0x205});
-  Request &r = g.take(g.master.readPdos(io), io);
+  Request r = g.take(g.master.readPdos(io), io);
   check(t, r.ok(), "успех");
   checkEq<std::size_t>(t, io.results.size(), 2, "две строки");
   if (io.results.size() == 2) {
@@ -381,7 +394,7 @@ void nodeNmtFramesAndState(TestContext &t) {
   Bytes reply = bytes({0x0F, 0x07, 0x00, 5});
   g.dev.on(0x0F, &replyBytes, &reply);
   NmtState st = NmtState::Unknown;
-  Request &r = g.take(n.nmtState(), st);
+  Request r = g.take(n.nmtState(), st);
   check(t, r.ok(), "успех");
   checkEq<int>(t, static_cast<int>(st), static_cast<int>(NmtState::Operational), "Operational");
 }
@@ -406,7 +419,7 @@ void sdoWriteFrameAndLimit(TestContext &t) {
   Rig g;
   g.start();
   Bytes data = bytes({0xDE, 0xAD, 0xBE, 0xEF});
-  Request &r = g.settle(g.master.node(NodeId{5}).sdo(0x1010, 3).write(DataView(data)));
+  Request r = g.settle(g.master.node(NodeId{5}).sdo(0x1010, 3).write(DataView(data)));
   check(t, r.ok(), "успех");
   check(t,
         g.dev.last(0x11) != nullptr &&
@@ -416,7 +429,7 @@ void sdoWriteFrameAndLimit(TestContext &t) {
   for (std::size_t i = 0; i < 249; i++) {
     big.push_back(0);
   }
-  Request &tooBig = g.master.node(NodeId{5}).sdo(0x1010, 3).write(DataView(big));
+  Request tooBig = g.master.node(NodeId{5}).sdo(0x1010, 3).write(DataView(big));
   check(t, tooBig.ready(), "сразу готов");
   checkEq<int>(t, e(tooBig.error()), e(Error::LimitExceeded), "249 байт — LimitExceeded");
 }
@@ -424,7 +437,7 @@ void sdoWriteFrameAndLimit(TestContext &t) {
 void sdoAbortFrame(TestContext &t) {
   Rig g;
   g.start();
-  Request &r = g.settle(g.master.node(NodeId{5}).sdo(0x1010, 3).abort(0x06020000));
+  Request r = g.settle(g.master.node(NodeId{5}).sdo(0x1010, 3).abort(0x06020000));
   check(t, r.ok(), "успех");
   check(t, g.dev.last(0x12) != nullptr && *g.dev.last(0x12) == bytes({0x12, 0x05, 0x10, 0x10, 0x03, 0x00, 0x00, 0x02, 0x06}),
         "кадр abort");
@@ -437,7 +450,7 @@ void sdoReadExpeditedAndAbort(TestContext &t) {
   g.dev.on(0x10, &replyBytes, &reply);
   SdoData out;
   out.push_back(0xEE);
-  Request &r = g.take(g.master.node(NodeId{5}).sdo(0x1017, 0).read(), out);
+  Request r = g.take(g.master.node(NodeId{5}).sdo(0x1017, 0).read(), out);
   check(t, r.ok(), "успех");
   check(t, out == bytes({0xF4, 0x01}), "данные объекта");
 
@@ -445,7 +458,7 @@ void sdoReadExpeditedAndAbort(TestContext &t) {
   g.dev.on(0x10, &replyBytes, &abort);
   SdoData out2;
   out2.push_back(0xEE);
-  Request &ab = g.take(g.master.node(NodeId{5}).sdo(0x1017, 0).read(), out2);
+  Request ab = g.take(g.master.node(NodeId{5}).sdo(0x1017, 0).read(), out2);
   checkEq<int>(t, e(ab.error()), e(Error::Aborted), "Aborted");
   check(t, out2 == bytes({0xEE}), "out не тронут: запрос не успешен");
 }
@@ -483,7 +496,7 @@ void sdoReadSegmentedThroughMaster(TestContext &t) {
   g.dev.on(0x10, &emitNextSegment, &s);
   g.dev.onSegNext(&emitNextSegment, &s);
   SdoData out;
-  Request &r = g.take(g.master.node(NodeId{5}).sdo(0x2100, 2).read(), out);
+  Request r = g.take(g.master.node(NodeId{5}).sdo(0x2100, 2).read(), out);
   check(t, r.ok(), "успех");
   check(t, out == s.expected, "сегменты собраны в out");
 }
@@ -515,14 +528,14 @@ void pdoReadLastAndRemote(TestContext &t) {
   Bytes last = bytes({0x38, 0x05, 0x02, 0x00, 0x01, 0xAA, 0xBB});
   g.dev.on(0x38, &replyBytes, &last);
   Bytes out;
-  Request &r = g.take(p.readLast(), out);
+  Request r = g.take(p.readLast(), out);
   check(t, r.ok(), "успех");
   check(t, out == bytes({0xAA, 0xBB}), "последние данные PDO");
 
   Bytes remote = bytes({0x31, 0x05, 0x02, 0x00, 0xCC});
   g.dev.on(0x31, &replyBytes, &remote);
   Bytes out2;
-  Request &rr = g.take(p.remote(), out2);
+  Request rr = g.take(p.remote(), out2);
   check(t, rr.ok(), "успех");
   check(t, out2 == bytes({0xCC}), "ответ на RTR");
   check(t, g.dev.last(0x31) != nullptr && *g.dev.last(0x31) == bytes({0x31, 0x05, 0x02, 0x00}), "кадр RTR");
@@ -554,7 +567,7 @@ void pdoInfoDecoded(TestContext &t) {
   cpm::putLe32(resp, 0x60100208);
   g.dev.on(0x37, &replyBytes, &resp);
   PdoMapping m;
-  Request &r = g.take(g.master.pdo(CobId{0x0186}).info(), m);
+  Request r = g.take(g.master.pdo(CobId{0x0186}).info(), m);
   check(t, r.ok(), "успех");
   checkEq<int>(t, m.cobId.value, 0x186, "COB-ID");
   checkEq<int>(t, m.number, 1, "номер");
@@ -601,7 +614,7 @@ void nodePdoInstallAndEntryFrames(TestContext &t) {
   for (std::size_t i = 0; i < cpm::kMaxPdoEntries; i++) {
     big.entries.push_back(static_cast<std::uint32_t>(i));
   }
-  Request &lim = g.master.node(NodeId{7}).installPdo(big);
+  Request lim = g.master.node(NodeId{7}).installPdo(big);
   check(t, !lim.ready(), "61 запись — запрос отправлен");
   lim.release();
 }
@@ -617,7 +630,7 @@ void nodeSyncEmcyFrames(TestContext &t) {
   Bytes sid = bytes({0x19, 0x07, 0x00, 0x80, 0x00});
   g.dev.on(0x19, &replyBytes, &sid);
   CobId got{0};
-  Request &sync = g.settle(n.syncId());
+  Request sync = g.settle(n.syncId());
   check(t, sync.ok() && sync.get(got), "успех");
   checkEq<int>(t, got.value, 0x80, "SYNC COB-ID");
   g.settle(n.listEmcyId(CobId{0x87}));
@@ -625,7 +638,7 @@ void nodeSyncEmcyFrames(TestContext &t) {
   Bytes emcy = bytes({0x1B, 0x07, 0x00, 0x01, 1, 2, 3, 4, 5, 6, 7, 8});
   g.dev.on(0x1B, &replyBytes, &emcy);
   cpm::EmcyEvent last;
-  Request &emcyRead = g.settle(n.lastEmcy());
+  Request emcyRead = g.settle(n.lastEmcy());
   check(t, emcyRead.ok() && emcyRead.get(last), "успех");
   checkEq<int>(t, last.node.value, 7, "узел");
   check(t, DataView(last.data) == DataView(bytes({1, 2, 3, 4, 5, 6, 7, 8})), "данные EMCY");
@@ -637,7 +650,7 @@ void nodePdoIdsDecoded(TestContext &t) {
   Bytes reply = bytes({0x15, 0x07, 0x00, 0x07, 0x02, 0x09, 0x02});
   g.dev.on(0x15, &replyBytes, &reply);
   FixedArray<CobId, cpm::kMaxPdoIds> ids;
-  Request &idsRead = g.settle(g.master.node(NodeId{7}).pdoIds(cpm::PdoDirection::Rx));
+  Request idsRead = g.settle(g.master.node(NodeId{7}).pdoIds(cpm::PdoDirection::Rx));
   check(t, idsRead.ok() && idsRead.get(ids), "успех");
   checkEq<std::size_t>(t, ids.size(), 2, "два COB-ID");
   if (ids.size() == 2) {
@@ -653,17 +666,17 @@ void edsConfigureSendsFullSequence(TestContext &t) {
   g.start();
   EdsFile eds;
   check(t, parseEds(kEds, eds, NodeId{7}), "EDS разобран");
-  Request *job = g.master.configureFromEds(NodeId{7}, eds, 50ms, 300ms);
-  check(t, job != nullptr, "цепочка запущена");
-  if (job != nullptr) {
-    check(t, !job->ready(), "цепочка в работе");
+  Request job = g.master.configureFromEds(NodeId{7}, eds, 50ms, 300ms);
+  check(t, job.slot != nullptr, "цепочка запущена");
+  if (job.slot != nullptr) {
+    check(t, !job.ready(), "цепочка в работе");
     std::size_t turns = 0;
-    while (!job->ready() && turns < 100) {
+    while (!job.ready() && turns < 100) {
       g.spin();
       turns++;
     }
-    check(t, job->ready(), "цепочка завершена");
-    check(t, job->ok(), "успех");
+    check(t, job.ready(), "цепочка завершена");
+    check(t, job.ok(), "успех");
 
     // Цепочка: AddNode, NMT Start, SYNC, EMCY, RPDO, TPDO
     FixedArray<std::uint8_t, 16> classes;
@@ -693,7 +706,7 @@ void edsConfigureSendsFullSequence(TestContext &t) {
             "TPDO");
     }
     checkEq<std::size_t>(t, g.link.pendingCount(), 0, "ничего в полёте");
-    job->release();
+    job.release();
   }
 }
 
@@ -703,16 +716,16 @@ void edsConfigureFailsOnStepError(TestContext &t) {
   g.dev.setStatus(0x0E, 9);  // NMT Start отвечает ошибкой
   EdsFile eds;
   static_cast<void>(parseEds(kEds, eds, NodeId{7}));
-  Request *job = g.master.configureFromEds(NodeId{7}, eds);
-  check(t, job != nullptr, "цепочка запущена");
-  if (job != nullptr) {
-    g.settle(*job, 100);
-    check(t, job->ready(), "цепочка завершена");
-    check(t, !job->ok(), "не успех");
-    checkEq<int>(t, job->status(), 9, "статус устройства");
-    checkEq<int>(t, e(job->error()), e(Error::None), "слово устройства, не библиотека");
+  Request job = g.master.configureFromEds(NodeId{7}, eds);
+  check(t, job.slot != nullptr, "цепочка запущена");
+  if (job.slot != nullptr) {
+    g.settle(job, 100);
+    check(t, job.ready(), "цепочка завершена");
+    check(t, !job.ok(), "не успех");
+    checkEq<int>(t, job.status(), 9, "статус устройства");
+    checkEq<int>(t, e(job.error()), e(Error::None), "слово устройства, не библиотека");
     checkEq<std::size_t>(t, g.link.pendingCount(), 0, "ничего в полёте");
-    job->release();
+    job.release();
   }
 }
 
@@ -720,30 +733,30 @@ void edsConfigureRequiresValidFileAndSingleJob(TestContext &t) {
   Rig g;
   g.start();
   EdsFile empty;
-  check(t, g.master.configureFromEds(NodeId{7}, empty) == nullptr, "пустой EDS не принимается");
+  check(t, g.master.configureFromEds(NodeId{7}, empty).slot == nullptr, "пустой EDS не принимается");
   checkEq<int>(t, e(g.master.error()), e(Error::InvalidArgument), "InvalidArgument");
 
   EdsFile noProfile;
   static_cast<void>(parseEds("[1017]\nDefaultValue=500\n", noProfile, NodeId{7}));
-  Request *job = g.master.configureFromEds(NodeId{7}, noProfile);
-  check(t, job != nullptr, "цепочка запущена");
-  if (job != nullptr) {
-    g.settle(*job, 100);
-    check(t, job->ready(), "цепочка завершена");
-    check(t, !job->ok(), "не успех");
-    checkEq<int>(t, e(job->error()), e(Error::InvalidArgument), "нет [1000]");
-    job->release();
+  Request job = g.master.configureFromEds(NodeId{7}, noProfile);
+  check(t, job.slot != nullptr, "цепочка запущена");
+  if (job.slot != nullptr) {
+    g.settle(job, 100);
+    check(t, job.ready(), "цепочка завершена");
+    check(t, !job.ok(), "не успех");
+    checkEq<int>(t, e(job.error()), e(Error::InvalidArgument), "нет [1000]");
+    job.release();
   }
 
   EdsFile eds;
   static_cast<void>(parseEds(kEds, eds, NodeId{7}));
-  Request *a = g.master.configureFromEds(NodeId{7}, eds);
-  check(t, a != nullptr, "цепочка запущена");
-  check(t, g.master.configureFromEds(NodeId{8}, eds) == nullptr, "предыдущая цепочка ещё идёт");
+  Request a = g.master.configureFromEds(NodeId{7}, eds);
+  check(t, a.slot != nullptr, "цепочка запущена");
+  check(t, g.master.configureFromEds(NodeId{8}, eds).slot == nullptr, "предыдущая цепочка ещё идёт");
   checkEq<int>(t, e(g.master.error()), e(Error::Busy), "Busy");
-  if (a != nullptr) {
-    g.settle(*a, 100);
-    a->release();
+  if (a.slot != nullptr) {
+    g.settle(a, 100);
+    a.release();
   }
 }
 
@@ -752,15 +765,15 @@ void edsConfigureTimeoutOfStep(TestContext &t) {
   g.start();
   EdsFile eds;
   static_cast<void>(parseEds(kEds, eds, NodeId{7}));
-  Request *job = g.master.configureFromEds(NodeId{7}, eds);
+  Request job = g.master.configureFromEds(NodeId{7}, eds);
   g.dev.answer = false;
   g.spin(1);  // AddNode отправлен
   g.clock.ms += 1000;
-  if (job != nullptr) {
-    g.settle(*job, 5);
-    check(t, job->ready(), "цепочка завершена");
-    checkEq<int>(t, e(job->error()), e(Error::Timeout), "Timeout");
-    job->release();
+  if (job.slot != nullptr) {
+    g.settle(job, 5);
+    check(t, job.ready(), "цепочка завершена");
+    checkEq<int>(t, e(job.error()), e(Error::Timeout), "Timeout");
+    job.release();
   }
 }
 
