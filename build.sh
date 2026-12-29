@@ -48,11 +48,11 @@ case "$WHAT" in
         ;;
     format)
         docker run --rm -v "$ROOT:/p" -w /p cpm-dev \
-            clang-format --dry-run -Werror include/cpm/*.hpp src/*.cpp src/platform/*/*.cpp test/*.hpp test/*.cpp examples/*.cpp
+            clang-format --dry-run -Werror include/cpm/*.hpp src/*.cpp src/platform/*/*.cpp test_support/*.hpp test/*.hpp test/*.cpp examples/*.cpp
         ;;
     format-fix)
         docker run --rm -v "$ROOT:/p" -w /p cpm-dev \
-            clang-format -i include/cpm/*.hpp src/*.cpp src/platform/*/*.cpp test/*.hpp test/*.cpp examples/*.cpp
+            clang-format -i include/cpm/*.hpp src/*.cpp src/platform/*/*.cpp test_support/*.hpp test/*.hpp test/*.cpp examples/*.cpp
         ;;
     *)
         echo "неизвестная цель '$WHAT' (доступны: linux64, win64, cppcheck, format, format-fix)" >&2

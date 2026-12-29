@@ -16,7 +16,7 @@
 #include <cstdint>
 
 #include "cpm/Buffer.hpp"
-#include "cpm/Config.hpp"
+#include "cpm/Frame.hpp"
 
 namespace cpm {
 

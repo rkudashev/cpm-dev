@@ -4,6 +4,8 @@
 
 #include "cpm/Master.hpp"
 
+#include "cpm/Eds.hpp"
+
 #include "FakePort.hpp"
 #include "test_framework.hpp"
 
@@ -274,6 +276,20 @@ void masterCanStatusFrameHasZeroId(TestContext &t) {
   check(t, r.ok(), "успех");
   checkEq<int>(t, st, 0x00, "статус CAN");
   check(t, g.dev.last(0x27) != nullptr && *g.dev.last(0x27) == bytes({0x27, 0x00}), "id 0");
+}
+
+void masterPollDueIn(TestContext &t) {
+  Rig g;
+  const long long never = cpm::milliseconds::max().count();
+  checkEq<long long>(t, g.master.pollDueIn().count(), never, "до start — ждать нечего");
+  Request *r = g.master.start(NodeId{0}, cpm::BaudRate::k125k);
+  check(t, r != nullptr, "start прошёл");
+  checkEq<long long>(t, g.master.pollDueIn().count(), 1000, "InitMaster в полёте — таймаут");
+  g.settle(*r);
+  const long long due = g.master.pollDueIn().count();
+  check(t, due > 0 && due <= 5, "после start — период keep-alive");
+  g.master.shutdown();
+  checkEq<long long>(t, g.master.pollDueIn().count(), never, "после shutdown — ждать нечего");
 }
 
 void masterListenOnlyFrame(TestContext &t) {
@@ -743,6 +759,7 @@ const TestCase kCases[] = {
     {"master_scan_decodes_bitmask", &masterScanDecodesBitmask},
     {"master_can_status_frame_has_zero_id", &masterCanStatusFrameHasZeroId},
     {"master_listen_only_frame", &masterListenOnlyFrame},
+    {"master_poll_due_in", &masterPollDueIn},
     {"master_sync_and_polling_frames", &masterSyncAndPollingFrames},
     {"master_read_pdos_decodes", &masterReadPdosDecodes},
     {"master_events_reach_sink", &masterEventsReachSink},

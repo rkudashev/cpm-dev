@@ -30,6 +30,7 @@
 #include "cpm/Error.hpp"
 #include "cpm/Event.hpp"
 #include "cpm/FrameReader.hpp"
+#include "cpm/Frame.hpp"
 #include "cpm/IClock.hpp"
 #include "cpm/ISerialPort.hpp"
 #include "cpm/Types.hpp"
@@ -147,6 +148,11 @@ class Link {
   // Читать порт и разбирать ответы — здесь; вызвать не реже keepAlivePeriod.
   std::size_t poll();
 
+  // Через сколько миллисекунд нужно вызвать poll() в следующий раз: ближайший
+  // из сроков — keep-alive и таймауты запросов в полёте. Ничего не ждёт —
+  // milliseconds::max(). 0 — пора сразу.
+  milliseconds nextDueIn();
+
   void setEventSink(EventSink sink, void *ctx);
   void setKeepAliveEnabled(bool enabled);
   bool keepAliveEnabled() const;
@@ -179,8 +185,8 @@ class Link {
   void onFrame(DataView payload);
   void handleReply(DataView payload, std::uint8_t base);
   void onSegmentedSdo(Request &r, DataView payload);
-  // Класс-специфичный разбор тела ответа; возвращает ошибку (Aborted/NoData).
-  Error specialize(Request &r, std::uint8_t base, DataView body);
+  // Разбор тела ответа по его форме (Aborted/NoData); сама форма — replyForm().
+  Error specialize(Request &r, ReplyForm form, DataView body);
   void handleEvent(DataView payload);
   void emitEvent(const Event &e);
   void checkTimeouts();

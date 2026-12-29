@@ -17,6 +17,7 @@ endif()
 
 set(CPM_SOURCES
     src/Error.cpp
+    src/Frame.cpp
     src/FrameReader.cpp
     src/Link.cpp
     src/Eds.cpp

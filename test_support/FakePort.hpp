@@ -20,6 +20,7 @@
 #include "cpm/ByteOrder.hpp"
 #include "cpm/Config.hpp"
 #include "cpm/Event.hpp"
+#include "cpm/Frame.hpp"
 #include "cpm/IClock.hpp"
 #include "cpm/ISerialPort.hpp"
 #include "cpm/Types.hpp"
@@ -31,7 +32,6 @@ constexpr std::size_t kWritesCapacity = 128;
 constexpr std::size_t kRxCapacity = 16384;
 constexpr std::size_t kCommandsCapacity = 64;
 constexpr std::size_t kSmallCapacity = 128;
-constexpr std::uint8_t kFrameMark = 0x3A;
 constexpr std::size_t kSmallFrame = 8;
 
 // Байтовый буфер из списка значений.
@@ -121,9 +121,7 @@ class FakePort : public ISerialPort {
 // ':' LEN payload.
 inline Bytes frameOf(DataView payload) {
   Bytes f;
-  f.push_back(kFrameMark);
-  f.push_back(static_cast<std::uint8_t>(payload.size()));
-  append(f, payload);
+  static_cast<void>(Frame::payload(f, payload));
   return f;
 }
 
@@ -243,7 +241,7 @@ class FakeDevice {
       std::size_t i = 0;
       bool scanning = true;
       while (scanning) {
-        while (i < rx.size() && rx[i] != kFrameMark) {
+        while (i < rx.size() && rx[i] != Frame::kMark) {
           i++;
         }
         if (i + 1 >= rx.size()) {

@@ -14,16 +14,15 @@
 #include <array>
 
 #include "cpm/ByteOrder.hpp"
+#include "cpm/Frame.hpp"
 
 namespace cpm {
 
 namespace {
 
-constexpr std::uint8_t kFrameMark = 0x3A;
 constexpr std::uint8_t kDevProcessing = 0x28;  // '(' — устройство выполняет команду
 constexpr std::uint8_t kDevNoData = 0xFF;
 constexpr std::uint8_t kKeepAliveTag = 0x40;
-constexpr std::uint8_t kCancelTag = 0x60;
 constexpr std::uint8_t kSegNextTag = 0x22;
 constexpr std::uint8_t kSegFirstMarker = 0x41;  // 'A' в заголовке первого сегмента
 constexpr std::uint8_t kStatusFlag = 0x80;      // старший бит класса — кадр-статус
@@ -47,14 +46,6 @@ constexpr std::size_t kSdoBodyHeader = 4;
 
 bool elapsed(std::uint32_t now, std::uint32_t t0, std::int32_t interval) {
   return static_cast<std::int32_t>(now - t0) >= interval;  // корректно при переполнении счётчика
-}
-
-std::uint8_t lowByte(std::uint16_t v) {
-  return static_cast<std::uint8_t>(v);
-}
-
-std::uint8_t highByte(std::uint16_t v) {
-  return static_cast<std::uint8_t>(v >> 8u);
 }
 
 // Вмещается ли n байт, начиная с off.
@@ -193,28 +184,11 @@ void Link::complete(Request &r, Error error, std::uint8_t status) {
 
 bool Link::buildCancelFrame(Bytes &out, std::uint8_t cls, IdKind idKind, std::uint16_t id) {
   out.clear();
-  // Форма кадра отмены определяется классом, а не id команды: у COB-ID-классов
-  // он всегда 4-байтный (DynamicPDO 0x33 идёт в кадре с node-id, отменяется по COB-ID).
-  const bool cob = idKind == IdKind::Cob || isCobClass(cls);
-  const bool node = idKind == IdKind::Node || idKind == IdKind::None;
-  bool built = false;
-  if (hasCancelFrame(cls) && cob) {
-    out.push_back(kFrameMark);
-    out.push_back(4);
-    out.push_back(kCancelTag);
-    out.push_back(cls);
-    out.push_back(lowByte(id));
-    out.push_back(highByte(id));
-    built = true;
-  } else if (hasCancelFrame(cls) && node) {
-    out.push_back(kFrameMark);
-    out.push_back(3);
-    out.push_back(kCancelTag);
-    out.push_back(cls);
-    out.push_back(lowByte(id));
-    built = true;
+  // для классов 0x2B..0x2F, 0x3A, 0x3B..0x3F, 0x49 у оригинала кадра отмены нет
+  const bool built = hasCancelFrame(cls);
+  if (built) {
+    Frame::cancel(out, cls, idKind, id);
   }
-  // иначе (0x2B..0x2F, 0x3A, 0x3B..0x3F, 0x49) у оригинала кадра отмены нет
   return built;
 }
 
@@ -229,11 +203,11 @@ bool Link::writeRaw(DataView frame) {
 }
 
 Request &Link::send(Cmd cmd, IdKind idKind, std::uint16_t id, DataView params, std::uint16_t matchId) {
-  const std::size_t idBytes = static_cast<std::size_t>(idKind);
   Request *result = nullptr;
+  Bytes frame;
   if (!port.isOpen()) {
     result = &reject(Error::PortClosed, cmd);
-  } else if (params.size() + idBytes + 1 > kFramePayloadMax) {
+  } else if (!Frame::command(frame, static_cast<std::uint8_t>(cmd), idKind, id, params)) {
     result = &reject(Error::LimitExceeded, cmd);
   } else {
     for (std::size_t i = 0; i < pool.size() && result == nullptr; i++) {
@@ -244,20 +218,6 @@ Request &Link::send(Cmd cmd, IdKind idKind, std::uint16_t id, DataView params, s
     if (result == nullptr) {
       result = &reject(Error::PoolExhausted, cmd);
     } else {
-      Bytes frame;
-      frame.push_back(kFrameMark);
-      frame.push_back(static_cast<std::uint8_t>(params.size() + idBytes + 1));
-      frame.push_back(static_cast<std::uint8_t>(cmd));
-      if (idBytes >= 1) {
-        frame.push_back(lowByte(id));
-      }
-      if (idBytes >= 2) {
-        frame.push_back(highByte(id));
-      }
-      for (std::size_t i = 0; i < params.size(); i++) {
-        frame.push_back(params[i]);
-      }
-
       RequestSlot &s = *result->slot;
       s = RequestSlot{};
       s.cmd = cmd;
@@ -368,7 +328,8 @@ std::size_t Link::poll() {
     checkTimeouts();
 
     if (keepAliveOn && options.keepAlive && elapsed(clock.nowMs(), lastKeepAliveMs, keepAlivePeriodMs)) {
-      const std::array<std::uint8_t, 3> keepAlive{kFrameMark, 1, kKeepAliveTag};
+      Bytes keepAlive;
+      Frame::tagOnly(keepAlive, kKeepAliveTag);
       static_cast<void>(port.write(DataView(keepAlive)));  // ответа не ожидается, результат не проверяется
       lastKeepAliveMs = clock.nowMs();
     }
@@ -387,35 +348,69 @@ void Link::checkTimeouts() {
   }
 }
 
+milliseconds Link::nextDueIn() {
+  const std::uint32_t now = clock.nowMs();
+  std::int64_t best = milliseconds::max().count();
+  if (keepAliveOn && options.keepAlive) {
+    // переполнение счётчика не мешает: разность берётся в int32, как в elapsed()
+    const std::int64_t left =
+        static_cast<std::int64_t>(keepAlivePeriodMs) - static_cast<std::int32_t>(now - lastKeepAliveMs);
+    if (left < best) {
+      best = left;
+    }
+  }
+  for (std::size_t i = 0; i < pool.size(); i++) {
+    if (!slots[i].manual && slots[i].state == RequestState::Pending) {
+      const std::int64_t left = static_cast<std::int64_t>(timeoutMs) - static_cast<std::int32_t>(now - slots[i].sentAtMs);
+      if (left < best) {
+        best = left;
+      }
+    }
+  }
+  if (best < 0) {
+    best = 0;
+  }
+  return milliseconds{best};
+}
+
 // Link делает это сам, чтобы Request::data() для SDO/PDO/EMCY уже означало
 // «данные объекта», а флаги «нет данных»/abort становились Error.
-Error Link::specialize(Request &r, std::uint8_t base, DataView body) {
+Error Link::specialize(Request &r, ReplyForm form, DataView body) {
   Error result = Error::None;
   RequestSlot &s = *r.slot;
   s.data.clear();
-  const bool isSdoRead = base == static_cast<std::uint8_t>(Cmd::SdoRead);
-  const bool isSdoWrite = base == static_cast<std::uint8_t>(Cmd::SdoWrite);
-  const bool hasNoDataFlag =
-      base == static_cast<std::uint8_t>(Cmd::GetPdoLastData) || base == static_cast<std::uint8_t>(Cmd::ReadLastEmcy);
-  if ((isSdoRead || isSdoWrite) && !body.empty()) {
-    if ((body[0] & kAbortFlag) != 0) {
-      // SDO abort: 4-байтный код после индекса и сабиндекса (короткое тело — код пуст)
-      const std::size_t k = body.size() >= 8 ? 4 : body.size() >= kSdoBodyHeader ? body.size() - kSdoBodyHeader : 0;
-      static_cast<void>(assignView(s.data, body.slice(kSdoBodyHeader, k)));
-      result = Error::Aborted;
-    } else if (isSdoRead && body.size() >= kSdoBodyHeader) {
-      // отрезать [flag][idx_hi][idx_lo][sub]
-      static_cast<void>(assignView(s.data, body.slice(kSdoBodyHeader, body.size() - kSdoBodyHeader)));
+  switch (form) {
+    case ReplyForm::Sdo:
+    case ReplyForm::SegmentedSdo: {
+      if (!body.empty()) {
+        if ((body[0] & kAbortFlag) != 0) {
+          // SDO abort: 4-байтный код после индекса и сабиндекса (короткое тело — код пуст)
+          const std::size_t k = body.size() >= 8 ? 4 : body.size() >= kSdoBodyHeader ? body.size() - kSdoBodyHeader : 0;
+          static_cast<void>(assignView(s.data, body.slice(kSdoBodyHeader, k)));
+          result = Error::Aborted;
+        } else if (form == ReplyForm::SegmentedSdo && body.size() >= kSdoBodyHeader) {
+          // отрезать [flag][idx_hi][idx_lo][sub]
+          static_cast<void>(assignView(s.data, body.slice(kSdoBodyHeader, body.size() - kSdoBodyHeader)));
+        }
+        // тело ответа на запись не возвращается
+      }
+      break;
     }
-    // тело ответа на запись не возвращается
-  } else if (hasNoDataFlag && !body.empty()) {
-    if (body[0] == kDevNoData) {
-      result = Error::NoData;
-    } else {
-      static_cast<void>(assignView(s.data, body.slice(1, body.size() - 1)));  // [IsNew][данные] -> данные
+
+    case ReplyForm::NoDataFlag: {
+      if (!body.empty()) {
+        if (body[0] == kDevNoData) {
+          result = Error::NoData;
+        } else {
+          static_cast<void>(assignView(s.data, body.slice(1, body.size() - 1)));  // [IsNew][данные] -> данные
+        }
+      }
+      break;
     }
-  } else {
-    static_cast<void>(assignView(s.data, body));
+
+    default:
+      static_cast<void>(assignView(s.data, body));
+      break;
   }
   return result;
 }
@@ -479,7 +474,8 @@ void Link::onSegmentedSdo(Request &r, DataView payload) {
           done = true;
         } else {
           // запрос следующего сегмента: {':',2,0x22,node}
-          const std::array<std::uint8_t, 4> next{kFrameMark, 2, kSegNextTag, node};
+          Bytes next;
+          Frame::command(next, kSegNextTag, IdKind::Node, node, DataView());
           if (!port.write(DataView(next))) {
             error = Error::SendFailed;
           }
@@ -631,8 +627,9 @@ void Link::handleReply(DataView payload, std::uint8_t base) {
   }
 
   if (r != nullptr) {  // иначе ответ без запроса (поздний или чужой) — отбрасывается
+    const ReplyForm form = replyForm(base);
     const bool statusFrame = (payload[0] & kStatusFlag) != 0;
-    const bool segmented = base == static_cast<std::uint8_t>(Cmd::SdoRead) && payload.size() > kSegMarkerOffset &&
+    const bool segmented = form == ReplyForm::SegmentedSdo && payload.size() > kSegMarkerOffset &&
                            (payload[kSegMarkerOffset] == kSegFirstMarker || payload[kSegMarkerOffset] == 0);
     const std::size_t header = isCobClass(base) ? kReplyHeaderCob : kReplyHeaderNode;
     if (statusFrame) {
@@ -650,7 +647,7 @@ void Link::handleReply(DataView payload, std::uint8_t base) {
     } else if (payload.size() < header) {
       finish(*r, 0, Error::BadReply);
     } else {
-      const Error error = specialize(*r, base, payload.slice(header, payload.size() - header));
+      const Error error = specialize(*r, form, payload.slice(header, payload.size() - header));
       finish(*r, 0, error);
     }
   }

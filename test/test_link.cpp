@@ -14,9 +14,13 @@ using cpm::Cmd;
 using cpm::DataView;
 using cpm::Error;
 using cpm::EventKind;
+using cpm::Frame;
 using cpm::IdKind;
 using cpm::Link;
 using cpm::LinkOptions;
+using cpm::milliseconds;
+using cpm::ReplyForm;
+using cpm::replyForm;
 using cpm::Request;
 using cpm::test::EventLog;
 using cpm::test::FakeClock;
@@ -106,6 +110,44 @@ void linkNoCancelFrameForClassesWithoutOne(TestContext &t) {
   g.link.send(Cmd::MasterSendBootup, IdKind::None, 0);
   g.dev.step();
   check(t, g.dev.cancels.empty(), "0x3A и 0x49: у оригинала нет кадра отмены");
+}
+
+// --- сборка кадров и формы ответов ------------------------------------------
+
+void linkFrameBuilders(TestContext &t) {
+  Bytes f;
+  check(t, Frame::command(f, 0x10, IdKind::Node, 5, DataView(bytes({0x00, 0x0A, 0x01}))), "команда: влезает в кадр");
+  check(t, f == bytes({0x3A, 0x05, 0x10, 0x05, 0x00, 0x0A, 0x01}), "команда node: : 05 10 05 00 0A 01");
+  f.clear();
+  check(t, Frame::command(f, 0x36, IdKind::Cob, 0x0186, DataView(bytes({0x0A, 0x00}))), "команда COB-ID");
+  check(t, f == bytes({0x3A, 0x05, 0x36, 0x86, 0x01, 0x0A, 0x00}), "команда COB-ID: : 05 36 86 01 0A 00");
+  f.clear();
+  check(t, Frame::command(f, 0x08, IdKind::None, 0, DataView(bytes({0, 0}))), "команда без id");
+  check(t, f == bytes({0x3A, 0x03, 0x08, 0x00, 0x00}), "команда без id: : 03 08 00 00");
+  Bytes big;
+  for (std::size_t i = 0; i < cpm::kFramePayloadMax; i++) {
+    big.push_back(0);
+  }
+  check(t, !Frame::command(f, 0x0A, IdKind::Node, 7, DataView(big)), "класс + id + 255 байт — не влезает");
+  check(t, f == bytes({0x3A, 0x03, 0x08, 0x00, 0x00}), "при отказе out не меняется");
+  f.clear();
+  Frame::cancel(f, 0x33, IdKind::Node, 0x0386);
+  check(t, f == bytes({0x3A, 0x04, 0x60, 0x33, 0x86, 0x03}), "отмена COB-ID-класса: 4 байта");
+  f.clear();
+  Frame::cancel(f, 0x0E, IdKind::Node, 7);
+  check(t, f == bytes({0x3A, 0x03, 0x60, 0x0E, 0x07}), "отмена класса узла: 3 байта");
+  f.clear();
+  Frame::tagOnly(f, 0x40);
+  check(t, f == bytes({0x3A, 0x01, 0x40}), "тег: : 01 40");
+}
+
+void linkReplyFormTable(TestContext &t) {
+  checkEq<int>(t, static_cast<int>(replyForm(0x10)), static_cast<int>(ReplyForm::SegmentedSdo), "SDO read — сегментный");
+  checkEq<int>(t, static_cast<int>(replyForm(0x11)), static_cast<int>(ReplyForm::Sdo), "SDO write — SDO");
+  checkEq<int>(t, static_cast<int>(replyForm(0x38)), static_cast<int>(ReplyForm::NoDataFlag), "PDO last data — флаг IsNew");
+  checkEq<int>(t, static_cast<int>(replyForm(0x1B)), static_cast<int>(ReplyForm::NoDataFlag), "EMCY — флаг IsNew");
+  checkEq<int>(t, static_cast<int>(replyForm(0x0A)), static_cast<int>(ReplyForm::Plain), "AddNode — как есть");
+  checkEq<int>(t, static_cast<int>(replyForm(0x30)), static_cast<int>(ReplyForm::Plain), "PdoWrite — как есть");
 }
 
 void linkOptionCancelAfterSendOff(TestContext &t) {
@@ -456,6 +498,32 @@ void linkKeepAlivePeriod(TestContext &t) {
   checkEq<std::size_t>(t, g.dev.raw.size(), 1, "выключен — не отправляется");
 }
 
+void linkNextDueIn(TestContext &t) {
+  Rig g;
+  const long long never = cpm::milliseconds::max().count();
+  checkEq<long long>(t, g.link.nextDueIn().count(), never, "ничего в полёте, keep-alive выключен — ждать нечего");
+  Request &r = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
+  checkEq<long long>(t, g.link.nextDueIn().count(), 1000, "запрос в полёте — таймаут 1000 мс");
+  g.clock.ms = 400;
+  checkEq<long long>(t, g.link.nextDueIn().count(), 600, "через 400 мс осталось 600");
+  g.link.setKeepAliveEnabled(true);
+  checkEq<long long>(t, g.link.nextDueIn().count(), 5, "keep-alive ближе таймаута");
+  g.clock.ms = 402;
+  checkEq<long long>(t, g.link.nextDueIn().count(), 3, "keep-alive: осталось 3 мс");
+  r.release();
+  g.link.setKeepAliveEnabled(false);
+  Request *manual = g.link.begin();
+  check(t, manual != nullptr, "ручной запрос занят");
+  checkEq<long long>(t, g.link.nextDueIn().count(), never, "ручной запрос без таймаута — ждать нечего");
+  manual->release();
+  g.clock.ms = 5000;  // все сроки прошли
+  Request &late = g.link.send(Cmd::NmtGetState, IdKind::Node, 8);
+  g.link.setKeepAliveEnabled(true);
+  g.clock.ms = 6100;
+  checkEq<long long>(t, g.link.nextDueIn().count(), 0, "срок прошёл — пора сразу");
+  late.release();
+}
+
 // --- пул, отказы, отмена ---------------------------------------------------
 
 void linkPoolExhaustionAndRelease(TestContext &t) {
@@ -580,6 +648,8 @@ const TestCase kCases[] = {
     {"link_cancel_frame_form_follows_class", &linkCancelFrameFormFollowsClass},
     {"link_no_cancel_frame_for_classes_without_one", &linkNoCancelFrameForClassesWithoutOne},
     {"link_option_cancel_after_send_off", &linkOptionCancelAfterSendOff},
+    {"link_frame_builders", &linkFrameBuilders},
+    {"link_reply_form_table", &linkReplyFormTable},
     {"link_status_ok_completes_request", &linkStatusOkCompletesRequest},
     {"link_device_status_is_returned", &linkDeviceStatusIsReturned},
     {"link_processing_status_keeps_waiting_and_cancels", &linkProcessingStatusKeepsWaitingAndCancels},
@@ -600,6 +670,7 @@ const TestCase kCases[] = {
     {"link_events_are_parsed", &linkEventsAreParsed},
     {"link_events_combined_mask_and_garbage_between_frames", &linkEventsCombinedMaskAndGarbageBetweenFrames},
     {"link_keep_alive_period", &linkKeepAlivePeriod},
+    {"link_next_due_in", &linkNextDueIn},
     {"link_pool_exhaustion_and_release", &linkPoolExhaustionAndRelease},
     {"link_port_closed_and_send_failure", &linkPortClosedAndSendFailure},
     {"link_param_limit", &linkParamLimit},

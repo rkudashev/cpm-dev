@@ -27,10 +27,11 @@ namespace cpm {
 class EdsFile {
  public:
   EdsFile() = default;
-  EdsFile(const EdsFile &) = default;
-  EdsFile &operator=(const EdsFile &) = default;
-  EdsFile(EdsFile &&) noexcept = default;
-  EdsFile &operator=(EdsFile &&) noexcept = default;
+  // Объект большой (kEdsTextMax): не копируется и не перемещается — передавать по ссылке.
+  EdsFile(const EdsFile &) = delete;
+  EdsFile &operator=(const EdsFile &) = delete;
+  EdsFile(EdsFile &&) = delete;
+  EdsFile &operator=(EdsFile &&) = delete;
   ~EdsFile() = default;
 
   // Скопировать и разобрать текст EDS. false — текст не влезает в буфер или
@@ -55,6 +56,9 @@ class EdsFile {
   bool number(TextView section, TextView key, std::uint32_t &out) const;
 
  private:
+  // Пустое состояние под узел node (сам текст не стирается — читается [0, textLen)).
+  void reset(NodeId node);
+
   std::array<char, kEdsTextMax> text{};
   std::size_t textLen = 0;
   NodeId owner{0};

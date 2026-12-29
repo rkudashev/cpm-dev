@@ -9,7 +9,7 @@
 
 #include "cpm/Master.hpp"
 
-#include "../test/FakePort.hpp"
+#include "../test_support/FakePort.hpp"
 
 using cpm::Bytes;
 using cpm::CobId;

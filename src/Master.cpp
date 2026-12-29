@@ -15,13 +15,14 @@
 #include <array>
 
 #include "cpm/ByteOrder.hpp"
+#include "cpm/Eds.hpp"
 #include "cpm/Error.hpp"
+#include "cpm/Frame.hpp"
 
 namespace cpm {
 
 namespace {
 
-constexpr std::uint8_t kFrameMark = 0x3A;
 constexpr std::uint8_t kAddModeManual = 2;
 constexpr std::uint16_t kEdsMaxPdoCount = 0x200;
 constexpr std::uint32_t kEdsMaxCobId = 0x7FF;
@@ -219,13 +220,7 @@ bool sectionNumber(const EdsFile &eds, std::uint16_t index, std::uint8_t sub, st
 // Кадр класса 0x30/0x31: {LE16(cobid)} + параметры.
 Bytes makeFrame(std::uint8_t cmd, std::uint16_t cobId, DataView params) {
   Bytes f;
-  f.push_back(kFrameMark);
-  f.push_back(static_cast<std::uint8_t>(3 + params.size()));
-  f.push_back(cmd);
-  putLe16(f, cobId);
-  for (std::size_t i = 0; i < params.size(); i++) {
-    f.push_back(params[i]);
-  }
+  static_cast<void>(Frame::command(f, cmd, IdKind::Cob, cobId, params));
   return f;
 }
 
@@ -337,7 +332,8 @@ Request *Master::start(NodeId self, BaudRate baud) {
 }
 
 void Master::shutdown() {
-  const std::array<std::uint8_t, 3> frame{kFrameMark, 1, static_cast<std::uint8_t>(Cmd::Shutdown)};
+  Bytes frame;
+  Frame::tagOnly(frame, static_cast<std::uint8_t>(Cmd::Shutdown));
   channel.setKeepAliveEnabled(false);
   channel.abortAll(Error::Cancelled);
   static_cast<void>(channel.writeRaw(DataView(frame)));

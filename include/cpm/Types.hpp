@@ -87,6 +87,28 @@ constexpr bool hasCancelFrame(std::uint8_t cls) {
   return (cls >= 0x01 && cls <= 0x2A) || (cls >= 0x30 && cls <= 0x39) || (cls >= 0x40 && cls <= 0x48);
 }
 
+// --- Форма тела ответа ------------------------------------------------------
+// По ней канал решает, как разбирать ответ, не зная конкретных классов команд.
+// Новый класс с особым телом — одна строка в replyForm().
+enum class ReplyForm : std::uint8_t {
+  Plain,         // тело после заголовка — данные как есть
+  Sdo,           // тело SDO: [flag][idx_hi][idx_lo][sub][данные], flag|0x80 — abort
+  SegmentedSdo,  // то же, но ответ может прийти сегментами (заголовок с маркером)
+  NoDataFlag  // первый байт тела — IsNew, 0xFF — данных нет
+};
+
+constexpr ReplyForm replyForm(std::uint8_t cls) {
+  ReplyForm form = ReplyForm::Plain;
+  if (cls == static_cast<std::uint8_t>(Cmd::SdoRead)) {
+    form = ReplyForm::SegmentedSdo;
+  } else if (cls == static_cast<std::uint8_t>(Cmd::SdoWrite)) {
+    form = ReplyForm::Sdo;
+  } else if (cls == static_cast<std::uint8_t>(Cmd::GetPdoLastData) || cls == static_cast<std::uint8_t>(Cmd::ReadLastEmcy)) {
+    form = ReplyForm::NoDataFlag;
+  }
+  return form;
+}
+
 // --- Биты маски в кадре событий 0x40 (байт payload[3]) ---
 enum class EvtMask : std::uint8_t {
   RxPdo = 0x01,      // к мастеру пришёл RxPDO (slave-режим)

@@ -175,11 +175,16 @@ bool hasSection(TextView content) {
 
 }  // namespace
 
+void EdsFile::reset(NodeId node) {
+  textLen = 0;
+  owner = node;
+  parsed = false;
+}
+
 bool EdsFile::parse(const char *text, std::size_t len, NodeId node, EdsFile &out) {
   bool ok = len <= kEdsTextMax;
   if (ok) {
-    out = EdsFile();
-    out.owner = node;
+    out.reset(node);
     for (std::size_t i = 0; i < len; i++) {
       out.text[i] = text[i];
     }
@@ -194,8 +199,7 @@ bool EdsFile::load(const char *path, NodeId node, EdsFile &out) {
   bool ok = false;
   std::FILE *file = std::fopen(path, "rb");
   if (file != nullptr) {
-    out = EdsFile();
-    out.owner = node;
+    out.reset(node);
     std::array<char, kReadChunk> chunk{};
     std::size_t total = 0;
     bool reading = true;

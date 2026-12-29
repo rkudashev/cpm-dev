@@ -18,7 +18,6 @@
 
 #include "cpm/Buffer.hpp"
 #include "cpm/Config.hpp"
-#include "cpm/Eds.hpp"
 #include "cpm/Event.hpp"
 #include "cpm/Link.hpp"
 #include "cpm/Node.hpp"
@@ -27,6 +26,8 @@
 #include "cpm/Types.hpp"
 
 namespace cpm {
+
+class EdsFile;
 
 class Master {
  public:
@@ -108,6 +109,12 @@ class Master {
 
   // Один шаг обмена. Возвращает число доставленных событий.
   std::size_t poll();
+
+  // Через сколько миллисекунд poll() нужно вызвать в следующий раз (keep-alive,
+  // таймауты запросов в полёте). Ничего не ждёт — milliseconds::max().
+  milliseconds pollDueIn() {
+    return channel.nextDueIn();
+  }
 
   // --- низкоуровневый доступ (им пользуются Node/Pdo/SdoObject) ---
   // Отправить команду от имени мастера; до start() — Error::NotStarted.
