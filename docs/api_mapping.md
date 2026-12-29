@@ -179,9 +179,9 @@ master.setEventSink(&onEvent, &app);
 
 | Старые функции | Новое событие | Отличия |
 |---|---|---|
-| `InstallBootUpISR` / `RemoveBootUpISR`, `GetBootUpNodeAfterAdd` | `EventKind::BootUp`: `node` | очередь не переживает `shutdown()` (в оригинале BootUp пережидала) |
-| `InstallEMCYISR` / `RemoveEMCYISR`, `GetEMCYData` | `EventKind::Emcy`: `node`, `data[8]` | `IsNew` нет; при установленном ISR оригинал обнулял `IsNew` в `ReadLastEMCY` — здесь конфликтов нет |
-| `InstallNMTErrISR` / `RemoveNMTErrISR`, `GetNMTError` | `EventKind::NmtError`: `node`, `mode` | `mode`: 1 — Guarding, 2 — Heartbeat |
+| `InstallBootUpISR` / `RemoveBootUpISR`, `GetBootUpNodeAfterAdd` | `EventKind::BootUp`: `node`; кроме того, `Node::status()` и `alive()` — без приёмника событий | очередь не переживает `shutdown()` (в оригинале BootUp пережидала) |
+| `InstallEMCYISR` / `RemoveEMCYISR`, `GetEMCYData` | `EventKind::Emcy`: `node`, `data[8]`; кэш — `Node::status().emcy` | `IsNew` нет; при установленном ISR оригинал обнулял `IsNew` в `ReadLastEMCY` — здесь конфликтов нет |
+| `InstallNMTErrISR` / `RemoveNMTErrISR`, `GetNMTError` | `EventKind::NmtError`: `node`, `mode`; `Node::alive()` становится `false` | `mode`: 1 — Guarding, 2 — Heartbeat |
 | `InstallReadSDOISR` / `RemoveReadSDOISR`, `GetMasterReadSDOEvent` | `EventKind::SdoRead`: `index`, `sub` | только разбор события; ответ (`ResponseMasterSDO`) не реализован |
 | `InstallWriteSDOISR` / `RemoveWriteSDOISR`, `GetMasterWriteSDOEvent` | `EventKind::SdoWrite`: `index`, `sub`, `data` | то же |
 | `InstallRemotePDOISR` / `RemoveRemotePDOISR`, `GetMasterRemotePDOEvent` | `EventKind::RemotePdo`: `cobId` | то же |

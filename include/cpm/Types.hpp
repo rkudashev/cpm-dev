@@ -1,13 +1,13 @@
 #ifndef CPM_TYPES_HPP
 #define CPM_TYPES_HPP
 
-//=========================================================================//
-// ТИПЫ-ЗНАЧЕНИЯ УРОВНЯ 3                                                   //
-//=========================================================================//
-// Сильные типы вместо «uint8_t Node / uint16_t Cobid»: id в кадре — это
-// либо узел (1 байт), либо COB-ID (2 байта LE), либо отсутствует. Словарь
-// классов команд — здесь же (все значения взяты из оригинальной DLL,
-// см. ../I7565CPM_reconstructed/docs/protocol.md §4).
+/// @file cpm/Types.hpp
+/// @brief Типы-значения.
+///
+/// Сильные типы вместо «uint8_t Node / uint16_t Cobid»: id в кадре — это
+/// либо узел (1 байт), либо COB-ID (2 байта LE), либо отсутствует. Словарь
+/// классов команд — здесь же (все значения взяты из оригинальной DLL,
+/// см. ../I7565CPM_reconstructed/docs/protocol.md §4).
 
 #include <chrono>
 #include <cstddef>
@@ -19,7 +19,7 @@ namespace cpm {
 
 using milliseconds = std::chrono::milliseconds;
 
-// --- Классы команд (первый байт полезной нагрузки кадра PC -> устройство) ---
+/// Классы команд: первый байт полезной нагрузки кадра PC -> устройство.
 enum class Cmd : std::uint8_t {
   InitMaster = 0x02,
   Shutdown = 0x03,
@@ -67,34 +67,35 @@ enum class Cmd : std::uint8_t {
   GetPdoLastData = 0x38,
   SendSyncMsg = 0x39,
   PdoInhibitTime = 0x3A,
-  RespondSdo = 0x41,  // slave-режим мастера (Node > 0)
+  RespondSdo = 0x41,  ///< slave-режим мастера (Node > 0)
   RespondPdo = 0x42,
   MasterSendBootup = 0x49
 };
 
-// Кадр событий устройство -> PC (без запроса).
+/// @brief Кадр событий устройство -> PC (без запроса).
 inline constexpr std::uint8_t kEventClass = 0x40;
 
-// Класс 0x30..0x3A адресуется по COB-ID: в кадре id — 2 байта, в ответе
-// заголовок на 1 байт длиннее.
+/// @brief Класс 0x30..0x3A адресуется по COB-ID: в кадре id — 2 байта, в ответе
+/// заголовок на 1 байт длиннее.
 constexpr bool isCobClass(std::uint8_t cls) {
   return cls >= 0x30 && cls <= 0x3A;
 }
 
-// Для класса есть кадр отмены (':',3|4,0x60,класс,id). У оригинала его нет
-// для 0x2B..0x2F, 0x3A, 0x49 — там отмена не шлётся.
+/// @brief Для класса есть кадр отмены (':',3|4,0x60,класс,id). У оригинала его нет
+/// для 0x2B..0x2F, 0x3A, 0x49 — там отмена не шлётся.
 constexpr bool hasCancelFrame(std::uint8_t cls) {
   return (cls >= 0x01 && cls <= 0x2A) || (cls >= 0x30 && cls <= 0x39) || (cls >= 0x40 && cls <= 0x48);
 }
 
-// --- Форма тела ответа ------------------------------------------------------
-// По ней канал решает, как разбирать ответ, не зная конкретных классов команд.
-// Новый класс с особым телом — одна строка в replyForm().
+/// @brief Форма тела ответа.
+///
+/// По ней канал решает, как разбирать ответ, не зная конкретных классов команд.
+/// Новый класс с особым телом — одна строка в replyForm().
 enum class ReplyForm : std::uint8_t {
-  Plain,         // тело после заголовка — данные как есть
-  Sdo,           // тело SDO: [flag][idx_hi][idx_lo][sub][данные], flag|0x80 — abort
-  SegmentedSdo,  // то же, но ответ может прийти сегментами (заголовок с маркером)
-  NoDataFlag  // первый байт тела — IsNew, 0xFF — данных нет
+  Plain,  ///< тело после заголовка — данные как есть
+  Sdo,    ///< тело SDO: [flag][idx_hi][idx_lo][sub][данные], flag|0x80 — abort
+  SegmentedSdo,  ///< то же, но ответ может прийти сегментами (заголовок с маркером)
+  NoDataFlag  ///< первый байт тела — IsNew, 0xFF — данных нет
 };
 
 constexpr ReplyForm replyForm(std::uint8_t cls) {
@@ -109,25 +110,25 @@ constexpr ReplyForm replyForm(std::uint8_t cls) {
   return form;
 }
 
-// --- Биты маски в кадре событий 0x40 (байт payload[3]) ---
+/// Биты маски в кадре событий 0x40 (байт payload[3]).
 enum class EvtMask : std::uint8_t {
-  RxPdo = 0x01,      // к мастеру пришёл RxPDO (slave-режим)
-  RemotePdo = 0x02,  // к мастеру пришёл RTR к PDO (slave-режим)
-  WriteSdo = 0x04,   // к мастеру пришёл SDO-запрос на запись (slave-режим)
-  ReadSdo = 0x08,    // к мастеру пришёл SDO-запрос на чтение (slave-режим)
-  NmtError = 0x10,   // таймаут Guarding/Heartbeat
-  Emcy = 0x20,       // аварийное сообщение узла
-  BootUp = 0x40      // узел поднялся
+  RxPdo = 0x01,      ///< к мастеру пришёл RxPDO (slave-режим)
+  RemotePdo = 0x02,  ///< к мастеру пришёл RTR к PDO (slave-режим)
+  WriteSdo = 0x04,   ///< к мастеру пришёл SDO-запрос на запись (slave-режим)
+  ReadSdo = 0x08,    ///< к мастеру пришёл SDO-запрос на чтение (slave-режим)
+  NmtError = 0x10,   ///< таймаут Guarding/Heartbeat
+  Emcy = 0x20,       ///< аварийное сообщение узла
+  BootUp = 0x40      ///< узел поднялся
 };
 
-// --- Идентификатор в кадре команды ---
+/// Идентификатор в кадре команды.
 enum class IdKind : std::uint8_t {
-  None = 0,  // байта id нет (0x05, 0x07, 0x08, 0x09, 0x20, 0x23, 0x24)
-  Node = 1,  // 1 байт — node-id
-  Cob = 2    // 2 байта LE — COB-ID
+  None = 0,  ///< байта id нет (0x05, 0x07, 0x08, 0x09, 0x20, 0x23, 0x24)
+  Node = 1,  ///< 1 байт — node-id
+  Cob = 2    ///< 2 байта LE — COB-ID
 };
 
-// --- Скорость CAN-шины (передаётся устройству в Cmd::InitMaster) ---
+/// Скорость CAN-шины; передаётся устройству в Cmd::InitMaster.
 enum class BaudRate : std::uint8_t {
   k10k = 0,
   k20k = 1,
@@ -139,7 +140,7 @@ enum class BaudRate : std::uint8_t {
   k1000k = 7
 };
 
-// --- NMT: команда (запись) и состояние (чтение) — коды разные ---
+/// NMT-команда (запись). Коды отличаются от NmtState.
 enum class NmtCommand : std::uint8_t {
   Start = 1,
   Stop = 2,
@@ -148,6 +149,7 @@ enum class NmtCommand : std::uint8_t {
   ResetCommunication = 130
 };
 
+/// Состояние NMT (чтение). Коды отличаются от NmtCommand.
 enum class NmtState : std::uint8_t {
   Stopped = 4,
   Operational = 5,
@@ -155,7 +157,7 @@ enum class NmtState : std::uint8_t {
   Unknown = 0
 };
 
-// --- Сильные идентификаторы -------------------------------------------------
+/// Node-id CANopen: 0 — мастер, 1..127 — узел.
 struct NodeId {
   std::uint8_t value = 0;
 
@@ -164,6 +166,7 @@ struct NodeId {
   }
 };
 
+/// 11-битный COB-ID.
 struct CobId {
   std::uint16_t value = 0;
 
@@ -172,7 +175,7 @@ struct CobId {
   }
 };
 
-// Запись объектного словаря CANopen.
+/// @brief Запись объектного словаря CANopen.
 struct ObjectIndex {
   std::uint16_t index = 0;
   std::uint8_t sub = 0;
@@ -185,23 +188,23 @@ struct ObjectIndex {
   }
 };
 
-// Направление PDO: 0 — RPDO (принимает узел), 1 — TPDO (передаёт узел).
+/// @brief Направление PDO: 0 — RPDO (принимает узел), 1 — TPDO (передаёт узел).
 enum class PdoDirection : std::uint8_t {
   Rx = 0,
   Tx = 1
 };
 
-// Описание PDO — параметры кадра Cmd::InstallPdoList и разбора ответа
-// Cmd::GetPdoMapInfo.
+/// @brief Описание PDO — параметры кадра Cmd::InstallPdoList и разбора ответа
+/// Cmd::GetPdoMapInfo.
 struct PdoMapping {
   CobId cobId;
   PdoDirection direction = PdoDirection::Rx;
-  std::uint16_t number = 0;                           // PDO_No, 0..511
-  std::uint8_t txType = 0xFF;                         // тип передачи
-  std::uint16_t eventTimer = 0;                       // мс, для TPDO
-  FixedArray<std::uint32_t, kMaxPdoEntries> entries;  // mapping: index<<16 | sub<<8 | len
+  std::uint16_t number = 0;                           ///< PDO_No, 0..511
+  std::uint8_t txType = 0xFF;                         ///< тип передачи
+  std::uint16_t eventTimer = 0;                       ///< мс, для TPDO
+  FixedArray<std::uint32_t, kMaxPdoEntries> entries;  ///< mapping: index<<16 | sub<<8 | len
 
-  // Максимальное число записей, которое влезает в кадр (LEN <= 255).
+  /// @brief Максимальное число записей, которое влезает в кадр (LEN <= 255).
   static constexpr std::size_t kMaxEntries = kMaxPdoEntries;
 };
 

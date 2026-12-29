@@ -225,6 +225,40 @@ void linkTimeout(TestContext &t) {
   checkEq<std::size_t>(t, g.link.pendingCount(), 0, "ничего в полёте");
 }
 
+void linkRequestOutcomes(TestContext &t) {
+  Rig g;
+  Request ok = g.settle(g.link.send(Cmd::NmtGetState, IdKind::Node, 1));
+  checkEq<int>(t, e(ok.state()), e(Request::State::Completed), "ответ со статусом 0 — Completed");
+  check(t, ok.ok(), "Completed со статусом 0 — ok()");
+
+  g.dev.setStatus(0x0A, 9);  // слово устройства: запрос завершён, но не успешен
+  Request st = g.settle(g.link.send(Cmd::AddNode, IdKind::Node, 1));
+  checkEq<int>(t, e(st.state()), e(Request::State::Completed), "ответ со статусом 9 — Completed");
+  check(t, !st.ok(), "статус 9 — не ok()");
+
+  g.dev.answer = false;
+  Request slow = g.link.send(Cmd::NmtGetState, IdKind::Node, 2);
+  g.clock.ms += 1000;
+  g.spin(1);
+  checkEq<int>(t, e(slow.state()), e(Request::State::TimedOut), "таймаут — TimedOut");
+
+  Request cancelled = g.link.send(Cmd::NmtGetState, IdKind::Node, 3);
+  cancelled.cancel();
+  checkEq<int>(t, e(cancelled.state()), e(Request::State::Cancelled), "cancel() — Cancelled");
+
+  Request aborted = g.link.send(Cmd::NmtGetState, IdKind::Node, 4);
+  g.link.abortAll(Error::Cancelled);
+  checkEq<int>(t, e(aborted.state()), e(Request::State::Cancelled), "abortAll(Cancelled) — Cancelled");
+
+  Request rejected = g.link.reject(Error::PortClosed, Cmd::NmtGetState);
+  checkEq<int>(t, e(rejected.state()), e(Request::State::Failed), "отказ без слота — Failed");
+  g.port.failWrite = true;
+  Request failed = g.link.send(Cmd::NmtGetState, IdKind::Node, 5);
+  checkEq<int>(t, e(failed.state()), e(Request::State::Failed), "ошибка записи — Failed");
+  failed.release();
+  checkEq<int>(t, e(failed.state()), e(Request::State::Free), "release() — Free");
+}
+
 void linkMatchesConcurrentRequestsById(TestContext &t) {
   Rig g;
   g.dev.answer = false;
@@ -483,6 +517,42 @@ void linkEventsCombinedMaskAndGarbageBetweenFrames(TestContext &t) {
 
 // --- keep-alive ------------------------------------------------------------
 
+// Трассировщик: считает обращения к линии, помнит первый записанный кадр.
+class CountingTracer : public cpm::ITracer {
+ public:
+  std::size_t tx = 0;
+  std::size_t rxBytes = 0;
+  Bytes firstTx;
+
+  void onFrame(bool outgoing, DataView bytes) override final {
+    if (outgoing) {
+      tx++;
+      if (tx == 1) {
+        static_cast<void>(assignView(firstTx, bytes));
+      }
+    } else {
+      rxBytes += bytes.size();
+    }
+  }
+};
+
+void linkTracerSeesWire(TestContext &t) {
+  Rig g;
+  CountingTracer tracer;
+  g.link.setTracer(&tracer);
+  Request r = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);  // команда + отмена
+  checkEq<std::size_t>(t, tracer.tx, 2, "две записи: команда и кадр отмены");
+  check(t, tracer.firstTx == bytes({0x3A, 0x02, 0x0F, 0x07}), "первый кадр — команда как есть");
+  g.settle(r);
+  check(t, tracer.rxBytes > 0, "прочитанные байты попали в трассировку");
+  check(t, tracer.rxBytes == DataView(statusFrame(0x0F, 7, 0)).size(), "ровно кадр статуса");
+  g.link.setTracer(nullptr);
+  const std::size_t before = tracer.tx;
+  static_cast<void>(g.link.writeRaw(DataView(bytes({0x3A, 0x01, 0x40}))));
+  checkEq<std::size_t>(t, tracer.tx, before, "nullptr — трассировка выключена");
+  r.release();
+}
+
 void linkKeepAlivePeriod(TestContext &t) {
   Rig g;
   g.link.setKeepAliveEnabled(true);
@@ -552,7 +622,7 @@ void linkRejectsAreIndependent(TestContext &t) {
   checkEq<int>(t, static_cast<int>(tooLong.cmd()), static_cast<int>(Cmd::NmtGetState), "и своя команда");
   closed.release();
   closed.release();  // без слота и повторно — ничего не делает
-  checkEq<int>(t, e(closed.state()), e(Request::State::Done), "после release() отказ остаётся Done");
+  checkEq<int>(t, e(closed.state()), e(Request::State::Failed), "после release() отказ остаётся Failed");
   check(t, closed.data().empty(), "данных нет");
   cpm::CobId cobId{0x77};
   check(t, !closed.get(cobId) && cobId.value == 0x77, "get() у отказа — false, out не тронут");
@@ -747,6 +817,7 @@ const TestCase kCases[] = {
     {"link_device_status_is_returned", &linkDeviceStatusIsReturned},
     {"link_processing_status_keeps_waiting_and_cancels", &linkProcessingStatusKeepsWaitingAndCancels},
     {"link_timeout", &linkTimeout},
+    {"link_request_outcomes", &linkRequestOutcomes},
     {"link_matches_concurrent_requests_by_id", &linkMatchesConcurrentRequestsById},
     {"link_unmatched_reply_is_dropped", &linkUnmatchedReplyIsDropped},
     {"link_single_request_matches_any_id", &linkSingleRequestMatchesAnyId},
@@ -763,6 +834,7 @@ const TestCase kCases[] = {
     {"link_events_are_parsed", &linkEventsAreParsed},
     {"link_events_combined_mask_and_garbage_between_frames", &linkEventsCombinedMaskAndGarbageBetweenFrames},
     {"link_keep_alive_period", &linkKeepAlivePeriod},
+    {"link_tracer_sees_wire", &linkTracerSeesWire},
     {"link_next_due_in", &linkNextDueIn},
     {"link_rejects_are_independent", &linkRejectsAreIndependent},
     {"link_get_parses_and_rejects_bad_results", &linkGetParsesAndRejectsBadResults},

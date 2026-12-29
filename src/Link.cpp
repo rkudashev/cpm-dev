@@ -77,8 +77,8 @@ bool hasEvt(EvtMask mask, std::uint8_t bits) {
 //=========================================================================//
 
 Link::Request::State Link::Request::state() const {
-  // Без слота (отказ до отправки) запрос считается завершённым.
-  return slot == nullptr ? State::Done : slot->state;
+  // Без слота (отказ до отправки) запрос завершён с исходом по его ошибке.
+  return slot == nullptr ? outcomeOf(detachedError) : slot->state;
 }
 
 bool Link::Request::ready() const {
@@ -86,7 +86,7 @@ bool Link::Request::ready() const {
 }
 
 bool Link::Request::ok() const {
-  return slot != nullptr && slot->state == State::Done && slot->error == Error::None && slot->status == 0;
+  return slot != nullptr && slot->state == State::Completed && slot->error == Error::None && slot->status == 0;
 }
 
 Error Link::Request::error() const {
@@ -196,11 +196,11 @@ bool Link::buildCancelFrame(Bytes &out, std::uint8_t cls, IdKind idKind, std::ui
 bool Link::sendCancelFrame(const Request &r) {
   Bytes frame;
   const bool built = buildCancelFrame(frame, static_cast<std::uint8_t>(r.slot->cmd), r.slot->idKind, r.slot->id);
-  return built && port.write(DataView(frame));
+  return built && writePort(DataView(frame));
 }
 
 bool Link::writeRaw(DataView frame) {
-  return port.isOpen() && port.write(frame);
+  return port.isOpen() && writePort(frame);
 }
 
 Error Link::handshake() {
@@ -217,6 +217,7 @@ Error Link::handshake() {
     bool waiting = true;
     while (waiting) {
       const std::size_t n = port.read(buf.data(), buf.size());
+      traceIncoming(DataView(buf.data(), n));
       if (n > 0) {
         // Пришло что-то другое — первых 10 байт не хватило для совпадения.
         for (std::size_t i = 0; i < n && replyLen < reply.size(); i++) {
@@ -267,7 +268,7 @@ Request Link::send(Cmd cmd, IdKind idKind, std::uint16_t id, DataView params, st
       pendingRequests++;
 
       Error sendError = Error::None;
-      if (!port.write(DataView(frame))) {
+      if (!writePort(DataView(frame))) {
         sendError = Error::SendFailed;
       } else if (options.cancelAfterSend && hasCancelFrame(static_cast<std::uint8_t>(cmd))) {
         // [особенность оригинала] кадр отмены сразу после команды; обязательность
@@ -290,8 +291,11 @@ void Link::finish(Request &r, std::uint8_t status, Error error) {
     RequestSlot &s = *r.slot;
     s.status = status;
     s.error = error;
-    s.state = RequestState::Done;
+    s.state = outcomeOf(error);
     pendingRequests--;
+    if (observer != nullptr) {
+      observer(r, observerCtx);
+    }
   }
 }
 
@@ -305,6 +309,28 @@ void Link::abortAll(Error error) {
 
 std::size_t Link::pendingCount() const {
   return pendingRequests;
+}
+
+void Link::setTracer(ITracer *t) {
+  tracer = t;
+}
+
+bool Link::writePort(DataView frame) {
+  if (tracer != nullptr) {
+    tracer->onFrame(true, frame);
+  }
+  return port.write(frame);
+}
+
+void Link::traceIncoming(DataView bytes) {
+  if (tracer != nullptr && !bytes.empty()) {
+    tracer->onFrame(false, bytes);
+  }
+}
+
+void Link::setRequestObserver(RequestObserver obs, void *ctx) {
+  observer = obs;
+  observerCtx = ctx;
 }
 
 void Link::setEventSink(EventSink sink, void *ctx) {
@@ -327,6 +353,7 @@ std::size_t Link::portReads() {
   bool reading = true;
   for (std::size_t i = 0; i < kMaxPortReads && reading; i++) {
     const std::size_t n = port.read(buf.data(), buf.size());
+    traceIncoming(DataView(buf.data(), n));
     if (n == 0) {
       reading = false;
     } else {
@@ -348,7 +375,7 @@ std::size_t Link::poll() {
     if (keepAliveOn && options.keepAlive && elapsed(clock.nowMs(), lastKeepAliveMs, keepAlivePeriodMs)) {
       Bytes keepAlive;
       Frame::tagOnly(keepAlive, kKeepAliveTag);
-      static_cast<void>(port.write(DataView(keepAlive)));  // ответа не ожидается, результат не проверяется
+      static_cast<void>(writePort(DataView(keepAlive)));  // ответа не ожидается, результат не проверяется
       lastKeepAliveMs = clock.nowMs();
     }
 
@@ -494,7 +521,7 @@ void Link::onSegmentedSdo(Request &r, DataView payload) {
           // запрос следующего сегмента: {':',2,0x22,node}
           Bytes next;
           Frame::command(next, kSegNextTag, IdKind::Node, node, DataView());
-          if (!port.write(DataView(next))) {
+          if (!writePort(DataView(next))) {
             error = Error::SendFailed;
           }
         }

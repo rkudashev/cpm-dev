@@ -1,6 +1,6 @@
 <mxfile host="drawio" agent="zcode" version="24.7.17" type="device">
   <diagram id="cpm-lite-classes" name="I7565CPM_lite">
-    <mxGraphModel dx="2200" dy="1500" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1654" pageHeight="2339" math="0" shadow="0">
+    <mxGraphModel dx="2200" dy="1500" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1654" pageHeight="2700" math="0" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
@@ -64,7 +64,7 @@
 <mxCell id="r-20" value="kFramePayloadMax = 255&lt;br&gt;kPoolSize = 16&lt;br&gt;kSdoDataMax = 16 KiB&lt;br&gt;kSdoBufferCount = 2&lt;br&gt;kMaxPdoEntries = 61&lt;br&gt;kEdsTextMax = 256 KiB&lt;br&gt;… (лимиты протокола)" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-18">
   <mxGeometry height="119" y="34" width="300" as="geometry" />
 </mxCell>
-<mxCell id="t-21" value="2. Абстракции платформы  (ISerialPort.hpp, IClock.hpp, ComPort*.hpp, SteadyClock.hpp)" style="text;html=1;align=left;verticalAlign=middle;fontSize=13;fontStyle=1;fontColor=#444444;" vertex="1" parent="1">
+<mxCell id="t-21" value="2. Абстракции платформы  (ISerialPort.hpp, IClock.hpp, ITracer.hpp, ComPort*.hpp, SteadyClock.hpp)" style="text;html=1;align=left;verticalAlign=middle;fontSize=13;fontStyle=1;fontColor=#444444;" vertex="1" parent="1">
   <mxGeometry height="24" x="40" y="300" width="900" as="geometry" />
 </mxCell>
 <mxCell id="c-22" value="&lt;b&gt;ISerialPort&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:9px&quot;&gt;&amp;laquo;interface&amp;raquo;&lt;/font&gt;" style="swimlane;fontStyle=1;align=center;verticalAlign=top;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;resizeLast=0;collapsible=0;marginBottom=0;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;" vertex="1" parent="1">
@@ -226,7 +226,7 @@
 <mxCell id="r-74" value="+ parse(text, len, node, out): bool  «static»&lt;br&gt;+ load(path, node, out): bool  «static»&lt;br&gt;+ valid(): bool&lt;br&gt;+ node(): NodeId&lt;br&gt;+ value(section, key, out): bool&lt;br&gt;+ number(section, key, out): bool" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-70">
   <mxGeometry height="102" y="110" width="300" as="geometry" />
 </mxCell>
-<mxCell id="t-75" value="4. Транспорт — пул запросов, таймауты, keep-alive, события  (Link.hpp)" style="text;html=1;align=left;verticalAlign=middle;fontSize=13;fontStyle=1;fontColor=#444444;" vertex="1" parent="1">
+<mxCell id="t-75" value="4. Транспорт — пул запросов, таймауты, keep-alive, события, наблюдатель запросов  (Link.hpp)" style="text;html=1;align=left;verticalAlign=middle;fontSize=13;fontStyle=1;fontColor=#444444;" vertex="1" parent="1">
   <mxGeometry height="24" x="40" y="1090" width="1000" as="geometry" />
 </mxCell>
 <mxCell id="c-76" value="&lt;b&gt;LinkOptions (&amp;amp;laquo;struct&amp;amp;gt;&amp;amp;gt;)&lt;/b&gt;" style="swimlane;fontStyle=1;align=center;verticalAlign=top;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;resizeLast=0;collapsible=0;marginBottom=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
@@ -239,19 +239,19 @@
   <mxGeometry height="85" y="34" width="300" as="geometry" />
 </mxCell>
 <mxCell id="c-79" value="&lt;b&gt;Link&lt;/b&gt;" style="swimlane;fontStyle=1;align=center;verticalAlign=top;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;resizeLast=0;collapsible=0;marginBottom=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
-  <mxGeometry height="552" x="400" y="1120" width="400" as="geometry" />
+  <mxGeometry height="620" x="400" y="1120" width="400" as="geometry" />
 </mxCell>
 <mxCell id="s-80" value="" style="line;strokeWidth=1;fillColor=none;align=left;verticalAlign=middle;spacingTop=-1;spacingLeft=3;spacingRight=3;rotatable=0;labelPosition=right;points=[];portConstraint=eastwest;strokeColor=inherit;" vertex="1" parent="c-79">
   <mxGeometry height="8" y="26" width="400" as="geometry" />
 </mxCell>
-<mxCell id="r-81" value="- port: ISerialPort&amp;amp;&lt;br&gt;- clock: IClock&amp;amp;&lt;br&gt;- options: LinkOptions&lt;br&gt;- timeoutMs / keepAlivePeriodMs: int32&lt;br&gt;- slots: array&amp;lt;RequestSlot, kPoolSize&amp;gt;&lt;br&gt;- pool: array&amp;lt;Request, kPoolSize&amp;gt;&lt;br&gt;- pendingRequests: size_t&lt;br&gt;- sdoBuffers[kSdoBufferCount], sdoBusy[]&lt;br&gt;- reader: FrameReader&lt;br&gt;- eventSink: EventSink, eventCtx: void*&lt;br&gt;- lastKeepAliveMs, keepAliveOn, polling" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-79">
-  <mxGeometry height="165" y="34" width="400" as="geometry" />
+<mxCell id="r-81" value="- port: ISerialPort&amp;amp;&lt;br&gt;- clock: IClock&amp;amp;&lt;br&gt;- options: LinkOptions&lt;br&gt;- timeoutMs / keepAlivePeriodMs: int32&lt;br&gt;- slots: array&amp;lt;RequestSlot, kPoolSize&amp;gt;&lt;br&gt;- pool: array&amp;lt;Request, kPoolSize&amp;gt;&lt;br&gt;- pendingRequests: size_t&lt;br&gt;- sdoBuffers[kSdoBufferCount], sdoBusy[]&lt;br&gt;- reader: FrameReader&lt;br&gt;- eventSink: EventSink, eventCtx: void*&lt;br&gt;- observer: RequestObserver, observerCtx: void*&lt;br&gt;- tracer: ITracer*&lt;br&gt;- lastKeepAliveMs, keepAliveOn, polling" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-79">
+  <mxGeometry height="195" y="34" width="400" as="geometry" />
 </mxCell>
 <mxCell id="s-82" value="" style="line;strokeWidth=1;fillColor=none;align=left;verticalAlign=middle;spacingTop=-1;spacingLeft=3;spacingRight=3;rotatable=0;labelPosition=right;points=[];portConstraint=eastwest;strokeColor=inherit;" vertex="1" parent="c-79">
-  <mxGeometry height="8" y="199" width="400" as="geometry" />
+  <mxGeometry height="8" y="229" width="400" as="geometry" />
 </mxCell>
-<mxCell id="r-83" value="+ kNoSlot, kMatchFrameId  «static»&lt;br&gt;+ Link(port, clock, options = {})&lt;br&gt;+ send(cmd, idKind, id, params, matchId): Request&lt;br&gt;+ reject(error, cmd): Request&lt;br&gt;+ writeRaw(frame): bool&lt;br&gt;+ poll(): size_t&lt;br&gt;+ nextDueIn(): milliseconds&lt;br&gt;+ setEventSink(sink, ctx): void&lt;br&gt;+ setKeepAliveEnabled(b) / keepAliveEnabled()&lt;br&gt;+ pendingCount(): size_t&lt;br&gt;+ abortAll(error): void&lt;br&gt;+ begin(): Request* / complete(r, error, status)&lt;br&gt;+ handshake(): Error&lt;br&gt;+ buildCancelFrame(…): bool  «static»&lt;br&gt;- onFrame(payload): void&lt;br&gt;- handleReply(payload, base): void&lt;br&gt;- onSegmentedSdo(r, payload): void&lt;br&gt;- specialize(r, form, body): Error&lt;br&gt;- handleEvent(payload) / emitEvent(e)&lt;br&gt;- checkTimeouts(): void&lt;br&gt;- finish(r, status, error): void&lt;br&gt;- portReads(): size_t&lt;br&gt;- acquireSdoBuffer() / releaseSdoBuffer(r)" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-79">
-  <mxGeometry height="345" y="207" width="400" as="geometry" />
+<mxCell id="r-83" value="+ kNoSlot, kMatchFrameId  «static»&lt;br&gt;+ Link(port, clock, options = {})&lt;br&gt;+ send(cmd, idKind, id, params, matchId): Request&lt;br&gt;+ reject(error, cmd): Request&lt;br&gt;+ writeRaw(frame): bool&lt;br&gt;+ poll(): size_t&lt;br&gt;+ nextDueIn(): milliseconds&lt;br&gt;+ setEventSink(sink, ctx): void&lt;br&gt;+ setRequestObserver(observer, ctx): void&lt;br&gt;+ setTracer(tracer: ITracer*): void&lt;br&gt;+ setKeepAliveEnabled(b) / keepAliveEnabled()&lt;br&gt;+ pendingCount(): size_t&lt;br&gt;+ abortAll(error): void&lt;br&gt;+ begin(): Request* / complete(r, error, status)&lt;br&gt;+ handshake(): Error&lt;br&gt;+ buildCancelFrame(…): bool  «static»&lt;br&gt;- onFrame(payload): void&lt;br&gt;- handleReply(payload, base): void&lt;br&gt;- onSegmentedSdo(r, payload): void&lt;br&gt;- specialize(r, form, body): Error&lt;br&gt;- handleEvent(payload) / emitEvent(e)&lt;br&gt;- checkTimeouts(): void&lt;br&gt;- finish(r, status, error): void&lt;br&gt;- writePort(frame) / traceIncoming(bytes)&lt;br&gt;- portReads(): size_t&lt;br&gt;- acquireSdoBuffer() / releaseSdoBuffer(r)" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-79">
+  <mxGeometry height="375" y="237" width="400" as="geometry" />
 </mxCell>
 <mxCell id="c-84" value="&lt;b&gt;Link::Request  (using cpm::Request)&lt;/b&gt;" style="swimlane;fontStyle=1;align=center;verticalAlign=top;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;resizeLast=0;collapsible=0;marginBottom=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
   <mxGeometry height="280" x="1120" y="1120" width="300" as="geometry" />
@@ -269,7 +269,7 @@
   <mxGeometry height="170" y="110" width="300" as="geometry" />
 </mxCell>
 <mxCell id="c-89" value="&lt;b&gt;Link::RequestSlot&lt;/b&gt;" style="swimlane;fontStyle=1;align=center;verticalAlign=top;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;resizeLast=0;collapsible=0;marginBottom=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
-  <mxGeometry height="187" x="1480" y="1120" width="300" as="geometry" />
+  <mxGeometry height="187" x="1480" y="1160" width="300" as="geometry" />
 </mxCell>
 <mxCell id="s-90" value="" style="line;strokeWidth=1;fillColor=none;align=left;verticalAlign=middle;spacingTop=-1;spacingLeft=3;spacingRight=3;rotatable=0;labelPosition=right;points=[];portConstraint=eastwest;strokeColor=inherit;" vertex="1" parent="c-89">
   <mxGeometry height="8" y="26" width="300" as="geometry" />
@@ -278,34 +278,34 @@
   <mxGeometry height="153" y="34" width="300" as="geometry" />
 </mxCell>
 <mxCell id="c-92" value="&lt;b&gt;Link::RequestState&lt;/b&gt;" style="swimlane;fontStyle=1;align=center;verticalAlign=top;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;resizeLast=0;collapsible=0;marginBottom=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
-  <mxGeometry height="51" x="1480" y="1310" width="300" as="geometry" />
+  <mxGeometry height="87" x="1480" y="1380" width="300" as="geometry" />
 </mxCell>
 <mxCell id="s-93" value="" style="line;strokeWidth=1;fillColor=none;align=left;verticalAlign=middle;spacingTop=-1;spacingLeft=3;spacingRight=3;rotatable=0;labelPosition=right;points=[];portConstraint=eastwest;strokeColor=inherit;" vertex="1" parent="c-92">
   <mxGeometry height="8" y="26" width="300" as="geometry" />
 </mxCell>
-<mxCell id="r-94" value="Free / Pending / Done" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-92">
-  <mxGeometry height="17" y="34" width="300" as="geometry" />
+<mxCell id="r-94" value="Free · Pending — не завершён&lt;br&gt;Completed · Failed · Cancelled · TimedOut&lt;br&gt;+ outcomeOf(error): RequestState  «static»" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-92">
+  <mxGeometry height="45" y="34" width="300" as="geometry" />
 </mxCell>
-<mxCell id="t-95" value="5. Высокоуровневый API CANopen  (Master.hpp, Node.hpp, Pdo.hpp, SdoObject.hpp, Eds.hpp)" style="text;html=1;align=left;verticalAlign=middle;fontSize=13;fontStyle=1;fontColor=#444444;" vertex="1" parent="1">
-  <mxGeometry height="24" x="40" y="1580" width="1000" as="geometry" />
+<mxCell id="t-95" value="5. Высокоуровневый API CANopen  (Master.hpp, Node.hpp, Pdo.hpp, SdoObject.hpp, Sequence.hpp, EdsSequence.hpp, Eds.hpp)" style="text;html=1;align=left;verticalAlign=middle;fontSize=13;fontStyle=1;fontColor=#444444;" vertex="1" parent="1">
+  <mxGeometry height="24" x="40" y="1780" width="1000" as="geometry" />
 </mxCell>
 <mxCell id="c-96" value="&lt;b&gt;Master&lt;/b&gt;" style="swimlane;fontStyle=1;align=center;verticalAlign=top;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;resizeLast=0;collapsible=0;marginBottom=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1">
-  <mxGeometry height="552" x="400" y="1610" width="400" as="geometry" />
+  <mxGeometry height="530" x="400" y="1810" width="400" as="geometry" />
 </mxCell>
 <mxCell id="s-97" value="" style="line;strokeWidth=1;fillColor=none;align=left;verticalAlign=middle;spacingTop=-1;spacingLeft=3;spacingRight=3;rotatable=0;labelPosition=right;points=[];portConstraint=eastwest;strokeColor=inherit;" vertex="1" parent="c-96">
   <mxGeometry height="8" y="26" width="400" as="geometry" />
 </mxCell>
-<mxCell id="r-98" value="- channel: Link&amp;amp;&lt;br&gt;- isStarted: bool&lt;br&gt;- selfId: NodeId&lt;br&gt;- lastError: Error&lt;br&gt;- startRequest: Request&lt;br&gt;- edsJob: EdsJob, edsJobRunning: bool&lt;br&gt;  EdsJob {handle*, sub, eds*, node, delay,&lt;br&gt;   responseTimeout, step, pdoIndex}&lt;br&gt;  EdsStep {request, hasRequest, finished}" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-96">
-  <mxGeometry height="135" y="34" width="400" as="geometry" />
+<mxCell id="r-98" value="- channel: Link&amp;amp;&lt;br&gt;- isStarted: bool&lt;br&gt;- selfId: NodeId&lt;br&gt;- lastError: Error&lt;br&gt;- startRequest: Request&lt;br&gt;- nodes: array&amp;lt;NodeStatus, 128&amp;gt;&lt;br&gt;- userEventSink: EventSink, userEventCtx: void*&lt;br&gt;- edsSequence: EdsSequence" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-96">
+  <mxGeometry height="120" y="34" width="400" as="geometry" />
 </mxCell>
 <mxCell id="s-99" value="" style="line;strokeWidth=1;fillColor=none;align=left;verticalAlign=middle;spacingTop=-1;spacingLeft=3;spacingRight=3;rotatable=0;labelPosition=right;points=[];portConstraint=eastwest;strokeColor=inherit;" vertex="1" parent="c-96">
-  <mxGeometry height="8" y="169" width="400" as="geometry" />
+  <mxGeometry height="8" y="154" width="400" as="geometry" />
 </mxCell>
-<mxCell id="r-100" value="+ Master(link: Link&amp;amp;)&lt;br&gt;+ start(self, baud): Request&lt;br&gt;+ shutdown(): void&lt;br&gt;+ started(): bool, nodeId(): NodeId&lt;br&gt;+ error(): Error&lt;br&gt;+ node(id): Node   — фабрика&lt;br&gt;+ pdo(cobId): Pdo   — фабрика&lt;br&gt;+ addNode(id, delay, timeout): Request&lt;br&gt;+ removeNode(id) / removeAndResetNode(id)&lt;br&gt;+ scan(): Request, nodeList(): Request&lt;br&gt;+ configureFromEds(id, eds, delay, timeout): Request&lt;br&gt;+ firmwareVersion() / masterMode() / canStatus()&lt;br&gt;+ setListenOnly(enable): Request&lt;br&gt;+ sendSync(cobId, period, times): Request&lt;br&gt;+ setPdoRemotePolling(cobIds, period)&lt;br&gt;+ readPdos(io: PdoRead&amp;amp;): Request&lt;br&gt;+ setEventSink(sink, ctx): void&lt;br&gt;+ poll(): size_t, pollDueIn(): milliseconds&lt;br&gt;+ send(cmd, kind, id, params, matchId)&lt;br&gt;+ sendUnconfirmed(cmd, cobId, params): bool&lt;br&gt;+ installPdoFrame(node, m: PdoMapping&amp;amp;)&lt;br&gt;- nextEdsStep(job, step) / pdoEdsStep(…)&lt;br&gt;- finishEds(job, error, status)&lt;br&gt;- edsPdo(eds, base, dir, m&amp;amp;, end, has)&lt;br&gt;- stepEdsJob(): void" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-96">
-  <mxGeometry height="375" y="177" width="400" as="geometry" />
+<mxCell id="r-100" value="+ Master(link: Link&amp;amp;)&lt;br&gt;+ start(self, baud): Request&lt;br&gt;+ shutdown(): void&lt;br&gt;+ started(): bool, nodeId(): NodeId&lt;br&gt;+ error(): Error&lt;br&gt;+ node(id): Node   — фабрика&lt;br&gt;+ pdo(cobId): Pdo   — фабрика&lt;br&gt;+ addNode(id, delay, timeout): Request&lt;br&gt;+ removeNode(id) / removeAndResetNode(id)&lt;br&gt;+ scan(): Request, nodeList(): Request&lt;br&gt;+ configureFromEds(id, eds, delay, timeout): Request&lt;br&gt;+ firmwareVersion() / masterMode() / canStatus()&lt;br&gt;+ setListenOnly(enable): Request&lt;br&gt;+ sendSync(cobId, period, times): Request&lt;br&gt;+ setPdoRemotePolling(cobIds, period)&lt;br&gt;+ readPdos(io: PdoRead&amp;amp;): Request&lt;br&gt;+ setEventSink(sink, ctx): void&lt;br&gt;+ nodeStatus(id): NodeStatus&lt;br&gt;+ poll(): size_t, pollDueIn(): milliseconds&lt;br&gt;+ send(cmd, kind, id, params, matchId)&lt;br&gt;+ reject(error, cmd): Request&lt;br&gt;+ sendUnconfirmed(cmd, cobId, params): bool&lt;br&gt;+ installPdoFrame(node, m: PdoMapping&amp;amp;)&lt;br&gt;- onEvent(e) / onRequestDone(r): void   «наблюдатели канала»" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-96">
+  <mxGeometry height="360" y="162" width="400" as="geometry" />
 </mxCell>
 <mxCell id="c-101" value="&lt;b&gt;Node&lt;/b&gt;" style="swimlane;fontStyle=1;align=center;verticalAlign=top;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;resizeLast=0;collapsible=0;marginBottom=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1">
-  <mxGeometry height="314" x="40" y="1610" width="300" as="geometry" />
+  <mxGeometry height="324" x="40" y="1810" width="300" as="geometry" />
 </mxCell>
 <mxCell id="s-102" value="" style="line;strokeWidth=1;fillColor=none;align=left;verticalAlign=middle;spacingTop=-1;spacingLeft=3;spacingRight=3;rotatable=0;labelPosition=right;points=[];portConstraint=eastwest;strokeColor=inherit;" vertex="1" parent="c-101">
   <mxGeometry height="8" y="26" width="300" as="geometry" />
@@ -316,11 +316,11 @@
 <mxCell id="s-104" value="" style="line;strokeWidth=1;fillColor=none;align=left;verticalAlign=middle;spacingTop=-1;spacingLeft=3;spacingRight=3;rotatable=0;labelPosition=right;points=[];portConstraint=eastwest;strokeColor=inherit;" vertex="1" parent="c-101">
   <mxGeometry height="8" y="68" width="300" as="geometry" />
 </mxCell>
-<mxCell id="r-105" value="+ Node(master, id)&lt;br&gt;+ id(): NodeId&lt;br&gt;+ nmt(command): Request&lt;br&gt;+ nmtState(): Request&lt;br&gt;+ startHeartbeat(prod, cons)&lt;br&gt;+ startGuarding(time, lifeTime)&lt;br&gt;+ sdo(index, sub): SdoObject   — фабрика&lt;br&gt;+ setResponseTiming(delay, timeout)&lt;br&gt;+ syncId() / setSyncId(cob) / listSyncId(cob)&lt;br&gt;+ emcyId() / setEmcyId(cob) / listEmcyId(cob)&lt;br&gt;+ lastEmcy(): Request&lt;br&gt;+ pdoIds(direction): Request&lt;br&gt;+ installPdo(mapping) / removePdo(cob, entry)&lt;br&gt;+ definePdoEntry(cob, dir, entry, value)" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-101">
-  <mxGeometry height="238" y="76" width="300" as="geometry" />
+<mxCell id="r-105" value="+ Node(master, id)&lt;br&gt;+ id(): NodeId&lt;br&gt;+ status(): NodeStatus   — из данных мастера&lt;br&gt;+ alive(): bool&lt;br&gt;+ nmt(command): Request&lt;br&gt;+ nmtState(): Request&lt;br&gt;+ startHeartbeat(prod, cons)&lt;br&gt;+ startGuarding(time, lifeTime)&lt;br&gt;+ sdo(index, sub): SdoObject   — фабрика&lt;br&gt;+ setResponseTiming(delay, timeout)&lt;br&gt;+ syncId() / setSyncId(cob) / listSyncId(cob)&lt;br&gt;+ emcyId() / setEmcyId(cob) / listEmcyId(cob)&lt;br&gt;+ lastEmcy(): Request&lt;br&gt;+ pdoIds(direction): Request&lt;br&gt;+ installPdo(mapping) / removePdo(cob, entry)&lt;br&gt;+ definePdoEntry(cob, dir, entry, value)" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-101">
+  <mxGeometry height="240" y="76" width="300" as="geometry" />
 </mxCell>
 <mxCell id="c-106" value="&lt;b&gt;SdoObject&lt;/b&gt;" style="swimlane;fontStyle=1;align=center;verticalAlign=top;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;resizeLast=0;collapsible=0;marginBottom=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1">
-  <mxGeometry height="229" x="1120" y="1610" width="300" as="geometry" />
+  <mxGeometry height="229" x="1120" y="1810" width="300" as="geometry" />
 </mxCell>
 <mxCell id="s-107" value="" style="line;strokeWidth=1;fillColor=none;align=left;verticalAlign=middle;spacingTop=-1;spacingLeft=3;spacingRight=3;rotatable=0;labelPosition=right;points=[];portConstraint=eastwest;strokeColor=inherit;" vertex="1" parent="c-106">
   <mxGeometry height="8" y="26" width="300" as="geometry" />
@@ -335,7 +335,7 @@
   <mxGeometry height="102" y="127" width="300" as="geometry" />
 </mxCell>
 <mxCell id="c-111" value="&lt;b&gt;Pdo&lt;/b&gt;" style="swimlane;fontStyle=1;align=center;verticalAlign=top;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;resizeLast=0;collapsible=0;marginBottom=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1">
-  <mxGeometry height="280" x="1480" y="1610" width="300" as="geometry" />
+  <mxGeometry height="280" x="1480" y="1810" width="300" as="geometry" />
 </mxCell>
 <mxCell id="s-112" value="" style="line;strokeWidth=1;fillColor=none;align=left;verticalAlign=middle;spacingTop=-1;spacingLeft=3;spacingRight=3;rotatable=0;labelPosition=right;points=[];portConstraint=eastwest;strokeColor=inherit;" vertex="1" parent="c-111">
   <mxGeometry height="8" y="26" width="300" as="geometry" />
@@ -350,10 +350,10 @@
   <mxGeometry height="170" y="110" width="300" as="geometry" />
 </mxCell>
 <mxCell id="t-116" value="&lt;b&gt;Как читать диаграмму&lt;/b&gt;&lt;br&gt;———▶ наследование / реализация интерфейса&lt;br&gt;—◇——— агрегация (ссылка, не владеет)&lt;br&gt;—◆——— композиция (владеет)&lt;br&gt;- - -▶ зависимость (использует / создаёт)&lt;br&gt;&lt;br&gt;Все классы — в namespace &lt;b&gt;cpm&lt;/b&gt;.&lt;br&gt;Копирование классов удалено (= delete).&lt;br&gt;Без исключений и динамической памяти." style="shape=note;whiteSpace=wrap;html=1;backgroundOutline=1;size=14;fillColor=#fff2cc;strokeColor=#d6b656;align=left;verticalAlign=top;spacing=4;fontSize=10;" vertex="1" parent="1">
-  <mxGeometry height="170" x="40" y="1860" width="300" as="geometry" />
+  <mxGeometry height="170" x="40" y="2410" width="300" as="geometry" />
 </mxCell>
-<mxCell id="t-117" value="&lt;b&gt;Поток данных&lt;/b&gt;&lt;br&gt;1. Node / Pdo / SdoObject / Master формируют команду и вызывают Link::send() → получают Request.&lt;br&gt;2. Link через Frame кодирует кадр ':' LEN payload и пишет в ISerialPort.&lt;br&gt;3. Внешний цикл вызывает Master::poll() → Link::poll(): FrameReader собирает кадры, Link сопоставляет ответ со слотом (cmd + id), decode() не нужен до Request::get().&lt;br&gt;4. Пользователь проверяет Request::ready()/ok() и читает результат через Request::get&amp;lt;T&amp;gt;(out) → decode().&lt;br&gt;5. Асинхронные события (EMCY, BootUp, NMT-error, slave-режим SDO/PDO) — через EventSink." style="shape=note;whiteSpace=wrap;html=1;backgroundOutline=1;size=14;fillColor=#fff2cc;strokeColor=#d6b656;align=left;verticalAlign=top;spacing=4;fontSize=10;" vertex="1" parent="1">
-  <mxGeometry height="150" x="1120" y="1860" width="640" as="geometry" />
+<mxCell id="t-117" value="&lt;b&gt;Поток данных&lt;/b&gt;&lt;br&gt;1. Node / Pdo / SdoObject / Master формируют команду и вызывают Link::send() → получают Request.&lt;br&gt;2. Link через Frame кодирует кадр ':' LEN payload и пишет в ISerialPort; байты записи и чтения уходят в ITracer, если он установлен.&lt;br&gt;3. Внешний цикл вызывает Master::poll() → Link::poll(): FrameReader собирает кадры, Link сопоставляет ответ со слотом (cmd + id), decode() не нужен до Request::get().&lt;br&gt;4. Пользователь проверяет Request::ready()/ok() и читает результат через Request::get&amp;lt;T&amp;gt;(out) → decode().&lt;br&gt;5. Составная операция: Master запускает Sequence (EdsSequence) и двигает её в poll(); шаги — обычные запросы Link, пользователь видит один handle.&lt;br&gt;6. Мастер наблюдает за каналом: события и завершённые запросы обновляют NodeStatus; Node::status()/alive() только читают его.&lt;br&gt;7. Асинхронные события (EMCY, BootUp, NMT-error, slave-режим SDO/PDO) — через EventSink." style="shape=note;whiteSpace=wrap;html=1;backgroundOutline=1;size=14;fillColor=#fff2cc;strokeColor=#d6b656;align=left;verticalAlign=top;spacing=4;fontSize=10;" vertex="1" parent="1">
+  <mxGeometry height="200" x="1120" y="2410" width="640" as="geometry" />
 </mxCell>
 <mxCell id="e-118" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=0;endSize=16;strokeWidth=1.5;fontSize=10;fontColor=#333333;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="c-25" target="c-22">
   <mxGeometry relative="1" as="geometry" />
@@ -431,28 +431,14 @@
     </Array>
   </mxGeometry>
 </mxCell>
-<mxCell id="e-134" value="channel 1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=diamondThin;endFill=0;endSize=16;strokeWidth=1.5;fontSize=10;fontColor=#333333;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="c-96" target="c-79">
-  <mxGeometry relative="1" as="geometry">
-    <Array as="points">
-      <mxPoint x="600" y="1500" />
-      <mxPoint x="600" y="1540" />
-    </Array>
-  </mxGeometry>
+<mxCell id="e-134" value="channel &amp;" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=diamondThin;endFill=0;endSize=16;strokeWidth=1.5;fontSize=10;fontColor=#333333;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="c-96" target="c-79">
+  <mxGeometry relative="1" as="geometry" />
 </mxCell>
 <mxCell id="e-135" value="node(id)" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=open;endFill=0;endSize=12;dashed=1;dashPattern=1 4;strokeWidth=1.5;fontSize=10;fontColor=#333333;labelBackgroundColor=#ffffff;exitX=0;exitY=0.15;exitDx=0;exitDy=0;entryX=1;entryY=0.15;entryDx=0;entryDy=0;" edge="1" parent="1" source="c-96" target="c-101">
   <mxGeometry relative="1" as="geometry" />
 </mxCell>
-<mxCell id="e-136" value="pdo(id)" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=open;endFill=0;endSize=12;dashed=1;dashPattern=1 4;strokeWidth=1.5;fontSize=10;fontColor=#333333;labelBackgroundColor=#ffffff;exitX=1;exitY=0.15;exitDx=0;exitDy=0;entryX=0;entryY=0.15;entryDx=0;entryDy=0;" edge="1" parent="1" source="c-96" target="c-106">
+<mxCell id="e-136" value="pdo(id)" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=open;endFill=0;endSize=12;dashed=1;dashPattern=1 4;strokeWidth=1.5;fontSize=10;fontColor=#333333;labelBackgroundColor=#ffffff;exitX=1;exitY=0.15;exitDx=0;exitDy=0;entryX=0;entryY=0.15;entryDx=0;entryDy=0;" edge="1" parent="1" source="c-96" target="c-111">
   <mxGeometry relative="1" as="geometry" />
-</mxCell>
-<mxCell id="e-137" value="configureFromEds()" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=open;endFill=0;endSize=12;dashed=1;dashPattern=1 4;strokeWidth=1.5;fontSize=10;fontColor=#333333;labelBackgroundColor=#ffffff;exitX=1;exitY=0.3;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" edge="1" parent="1" source="c-96" target="c-70">
-  <mxGeometry relative="1" as="geometry">
-    <Array as="points">
-      <mxPoint x="1280" y="1500" />
-      <mxPoint x="1630" y="1500" />
-      <mxPoint x="1630" y="1100" />
-    </Array>
-  </mxGeometry>
 </mxCell>
 <mxCell id="e-138" value="master" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=open;endFill=0;endSize=12;strokeWidth=1.5;fontSize=10;fontColor=#333333;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="c-101" target="c-96">
   <mxGeometry relative="1" as="geometry" />
@@ -463,15 +449,43 @@
 <mxCell id="e-140" value="sdo(index, sub)" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=open;endFill=0;endSize=12;dashed=1;dashPattern=1 4;strokeWidth=1.5;fontSize=10;fontColor=#333333;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="c-101" target="c-106">
   <mxGeometry relative="1" as="geometry">
     <Array as="points">
-      <mxPoint x="190" y="1590" />
-      <mxPoint x="1270" y="1590" />
+      <mxPoint x="190" y="1790" />
+      <mxPoint x="1270" y="1790" />
     </Array>
   </mxGeometry>
 </mxCell>
 <mxCell id="e-141" value="master" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=open;endFill=0;endSize=12;strokeWidth=1.5;fontSize=10;fontColor=#333333;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="c-111" target="c-96">
   <mxGeometry relative="1" as="geometry" />
 </mxCell>
-      </root>
+      <mxCell id="c-itr" value="&lt;b&gt;ITracer&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:9px&quot;&gt;&amp;laquo;interface&amp;raquo;&lt;/font&gt;" style="swimlane;fontStyle=1;align=center;verticalAlign=top;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;resizeLast=0;collapsible=0;marginBottom=0;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6" vertex="1" parent="1"><mxGeometry height="65" x="760" y="440" width="300" as="geometry" /></mxCell>
+<mxCell id="sc-itr" value="" style="line;strokeWidth=1;fillColor=none;align=left;verticalAlign=middle;spacingTop=-1;spacingLeft=3;spacingRight=3;rotatable=0;labelPosition=right;points=[];portConstraint=eastwest;strokeColor=inherit;" vertex="1" parent="c-itr"><mxGeometry height="8" y="26" width="300" as="geometry" /></mxCell>
+<mxCell id="rc-itr" value="" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-itr"><mxGeometry height="0" y="34" width="300" as="geometry" /></mxCell>
+<mxCell id="s2c-itr" value="" style="line;strokeWidth=1;fillColor=none;align=left;verticalAlign=middle;spacingTop=-1;spacingLeft=3;spacingRight=3;rotatable=0;labelPosition=right;points=[];portConstraint=eastwest;strokeColor=inherit;" vertex="1" parent="c-itr"><mxGeometry height="8" y="34" width="300" as="geometry" /></mxCell>
+<mxCell id="mc-itr" value="+ onFrame(outgoing: bool, bytes: DataView): void  «= 0»" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-itr"><mxGeometry height="15" y="42" width="300" as="geometry" /></mxCell>
+<mxCell id="e-itr" value="tracer 0..1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endSize=16;strokeWidth=1.5;fontSize=10;fontColor=#333333;labelBackgroundColor=#ffffff;endArrow=open;endFill=0;endSize=12;dashed=1exitX=0.95;exitY=0;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="c-79" target="c-itr"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="1090" y="1040" /><mxPoint x="1090" y="468" /></Array></mxGeometry></mxCell>
+<mxCell id="c-ns" value="&lt;b&gt;NodeStatus&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:9px&quot;&gt;&amp;laquo;struct&amp;raquo;&lt;/font&gt;" style="swimlane;fontStyle=1;align=center;verticalAlign=top;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;resizeLast=0;collapsible=0;marginBottom=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf" vertex="1" parent="1"><mxGeometry height="140" x="40" y="2164" width="300" as="geometry" /></mxCell>
+<mxCell id="sc-ns" value="" style="line;strokeWidth=1;fillColor=none;align=left;verticalAlign=middle;spacingTop=-1;spacingLeft=3;spacingRight=3;rotatable=0;labelPosition=right;points=[];portConstraint=eastwest;strokeColor=inherit;" vertex="1" parent="c-ns"><mxGeometry height="8" y="26" width="300" as="geometry" /></mxCell>
+<mxCell id="rc-ns" value="+ known: bool&lt;br&gt;+ alive: bool&lt;br&gt;+ nmt: NmtState&lt;br&gt;+ emcySeen: bool&lt;br&gt;+ emcy: EmcyEvent&lt;br&gt;+ bootCount: uint32" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-ns"><mxGeometry height="90" y="34" width="300" as="geometry" /></mxCell>
+<mxCell id="s2c-ns" value="" style="line;strokeWidth=1;fillColor=none;align=left;verticalAlign=middle;spacingTop=-1;spacingLeft=3;spacingRight=3;rotatable=0;labelPosition=right;points=[];portConstraint=eastwest;strokeColor=inherit;" vertex="1" parent="c-ns"><mxGeometry height="8" y="124" width="300" as="geometry" /></mxCell>
+<mxCell id="mc-ns" value="" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-ns"><mxGeometry height="0" y="132" width="300" as="geometry" /></mxCell>
+<mxCell id="c-seq" value="&lt;b&gt;Sequence&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:9px&quot;&gt;&amp;laquo;abstract&amp;raquo;&lt;/font&gt;" style="swimlane;fontStyle=1;align=center;verticalAlign=top;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;resizeLast=0;collapsible=0;marginBottom=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366" vertex="1" parent="1"><mxGeometry height="200" x="830" y="1810" width="270" as="geometry" /></mxCell>
+<mxCell id="sc-seq" value="" style="line;strokeWidth=1;fillColor=none;align=left;verticalAlign=middle;spacingTop=-1;spacingLeft=3;spacingRight=3;rotatable=0;labelPosition=right;points=[];portConstraint=eastwest;strokeColor=inherit;" vertex="1" parent="c-seq"><mxGeometry height="8" y="26" width="270" as="geometry" /></mxCell>
+<mxCell id="rc-seq" value="- channel: Link&amp;amp;&lt;br&gt;- handle: Request*&lt;br&gt;- sub: Request, running: bool" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-seq"><mxGeometry height="45" y="34" width="270" as="geometry" /></mxCell>
+<mxCell id="s2c-seq" value="" style="line;strokeWidth=1;fillColor=none;align=left;verticalAlign=middle;spacingTop=-1;spacingLeft=3;spacingRight=3;rotatable=0;labelPosition=right;points=[];portConstraint=eastwest;strokeColor=inherit;" vertex="1" parent="c-seq"><mxGeometry height="8" y="79" width="270" as="geometry" /></mxCell>
+<mxCell id="mc-seq" value="+ active(): bool&lt;br&gt;+ open(): Request*&lt;br&gt;+ finish(error, status): void&lt;br&gt;+ abort(): void&lt;br&gt;+ current(): const Request&amp;amp;&lt;br&gt;+ step(): void&lt;br&gt;# next(step): bool  «= 0»" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-seq"><mxGeometry height="105" y="87" width="270" as="geometry" /></mxCell>
+<mxCell id="c-eds" value="&lt;b&gt;EdsSequence&lt;/b&gt;" style="swimlane;fontStyle=1;align=center;verticalAlign=top;childLayout=stackLayout;horizontal=1;startSize=26;horizontalStack=0;resizeParent=1;resizeParentMax=0;resizeLast=0;collapsible=0;marginBottom=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366" vertex="1" parent="1"><mxGeometry height="110" x="830" y="2050" width="270" as="geometry" /></mxCell>
+<mxCell id="sc-eds" value="" style="line;strokeWidth=1;fillColor=none;align=left;verticalAlign=middle;spacingTop=-1;spacingLeft=3;spacingRight=3;rotatable=0;labelPosition=right;points=[];portConstraint=eastwest;strokeColor=inherit;" vertex="1" parent="c-eds"><mxGeometry height="8" y="26" width="270" as="geometry" /></mxCell>
+<mxCell id="rc-eds" value="- master, eds, node, delay, responseTimeout&lt;br&gt;- stepNo, pdoIndex" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-eds"><mxGeometry height="30" y="34" width="270" as="geometry" /></mxCell>
+<mxCell id="s2c-eds" value="" style="line;strokeWidth=1;fillColor=none;align=left;verticalAlign=middle;spacingTop=-1;spacingLeft=3;spacingRight=3;rotatable=0;labelPosition=right;points=[];portConstraint=eastwest;strokeColor=inherit;" vertex="1" parent="c-eds"><mxGeometry height="8" y="64" width="270" as="geometry" /></mxCell>
+<mxCell id="mc-eds" value="+ start(master, node, eds, delay, timeout): Request*&lt;br&gt;# next(step): bool  override" style="text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacingLeft=6;spacingRight=4;overflow=hidden;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;rotatable=0;whiteSpace=wrap;html=1;" vertex="1" parent="c-eds"><mxGeometry height="30" y="72" width="270" as="geometry" /></mxCell>
+<mxCell id="e-137" value="eds *" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endSize=16;strokeWidth=1.5;fontSize=10;fontColor=#333333;labelBackgroundColor=#ffffff;endArrow=open;endFill=0;endSize=12exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="c-eds" target="c-70"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="1100" y="1040" /></Array></mxGeometry></mxCell>
+<mxCell id="e-ns-m" value="nodes 0..*" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endSize=16;strokeWidth=1.5;fontSize=10;fontColor=#333333;labelBackgroundColor=#ffffff;endArrow=diamondThin;endFill=1exitX=0;exitY=0.9;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="c-96" target="c-ns"><mxGeometry relative="1" as="geometry" /></mxCell>
+<mxCell id="e-ns-n" value="status()" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endSize=16;strokeWidth=1.5;fontSize=10;fontColor=#333333;labelBackgroundColor=#ffffff;endArrow=open;endFill=0;endSize=12;dashed=1exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="c-101" target="c-ns"><mxGeometry relative="1" as="geometry" /></mxCell>
+<mxCell id="e-seq-l" value="channel &amp;" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endSize=16;strokeWidth=1.5;fontSize=10;fontColor=#333333;labelBackgroundColor=#ffffff;endArrow=open;endFill=0;endSize=12;dashed=1exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=1;entryY=0.97;entryDx=0;entryDy=0;" edge="1" parent="1" source="c-seq" target="c-79"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="965" y="1721" /></Array></mxGeometry></mxCell>
+<mxCell id="e-seq-r" value="handle / sub" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endSize=16;strokeWidth=1.5;fontSize=10;fontColor=#333333;labelBackgroundColor=#ffffff;endArrow=open;endFill=0;endSize=12;dashed=1exitX=1;exitY=0.1;exitDx=0;exitDy=0;entryX=0;entryY=0.6;entryDx=0;entryDy=0;" edge="1" parent="1" source="c-seq" target="c-84"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="1110" y="1288" /></Array></mxGeometry></mxCell>
+<mxCell id="e-eds-s" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endSize=16;strokeWidth=1.5;fontSize=10;fontColor=#333333;labelBackgroundColor=#ffffff;endArrow=block;endFill=0exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" edge="1" parent="1" source="c-eds" target="c-seq"><mxGeometry relative="1" as="geometry" /></mxCell>
+<mxCell id="e-eds-m" value="edsSequence 1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endSize=16;strokeWidth=1.5;fontSize=10;fontColor=#333333;labelBackgroundColor=#ffffff;endArrow=diamondThin;endFill=1exitX=1;exitY=0.75;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="c-96" target="c-eds"><mxGeometry relative="1" as="geometry" /></mxCell>
+</root>
     </mxGraphModel>
   </diagram>
 </mxfile>
