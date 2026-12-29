@@ -30,7 +30,7 @@
 | `CPM_CTX *Ctx` первым параметром у всех функций | неявно: объекты `Master`, `Node`, `Pdo`, `SdoObject` хранят ссылку на канал |
 | буферы вызывающего (`*Data`, `*NodeList`) | выходной параметр — `FixedArray`/`Bytes`/`SdoData` фиксированной ёмкости из `cpm/Config.hpp` |
 | динамическая память внутри DLL | её нет: все буферы — внутри объектов библиотеки |
-| `BlockMode` у 51 функции | все методы неблокирующие: возвращают `Request&`, завершение — `request.ready()` после `poll()` |
+| `BlockMode` у 51 функции | все методы неблокирующие: возвращают `Request` по значению, готовность — `request.ready()` после `poll()`, результат — `request.get(out)` |
 | повторный вызов той же функции для опроса | состояние читается у `Request` |
 | `CPM_Wait` (40) / `CPM_Processing` (41) | `!request.ready()` |
 | RX-поток внутри DLL | `Master::poll()` вызывает пользователь |
@@ -69,13 +69,13 @@
 
 | Старая функция | Новый API | Отличия |
 |---|---|---|
-| `I7565CPM_InitMaster(Ctx, ComPort, Node, BaudRate, BlockMode)` | `ComPort::open(name, 921600)` + `Master::start(self, baud)` | порт открывает пользователь, номер порта — строкой (`"COM5"`, `/dev/ttyUSB0`); `start` синхронный (рукопожатие до ~100 мс) и возвращает `Request*` на `InitMaster` (`nullptr` — рукопожатие не прошло, причина в `master.error()`); `started()` станет `true` после `poll()` |
+| `I7565CPM_InitMaster(Ctx, ComPort, Node, BaudRate, BlockMode)` | `ComPort::open(name, 921600)` + `Master::start(self, baud)` | порт открывает пользователь, номер порта — строкой (`"COM5"`, `/dev/ttyUSB0`); `start` синхронен по рукопожатию (до ~100 мс) и возвращает `Request` на `InitMaster`; если сеанс не открыт — готовый запрос с ошибкой (`start.error()`, то же в `master.error()`); `started()` станет `true` после `poll()` |
 | `I7565CPM_ShutdownMaster(Ctx)` | `Master::shutdown()` | порт остаётся открытым; запросы в полёте завершаются `Error::Cancelled`; keep-alive выключается |
 | `I7565CPM_SetFunctionTimeout(Ctx, FunTimeout)` | `LinkOptions::timeout` при создании `Link` | таймаут фиксирован на время жизни `Link` |
-| `I7565CPM_GetFirmwareVersion(Ctx, *Fir_Ver, BlockMode)` | `Master::firmwareVersion(uint16_t &out)` | |
-| `I7565CPM_GetCANStatus(Ctx, *bStatus)` | `Master::canStatus(uint8_t &out)` | стало неблокирующим, как остальные |
+| `I7565CPM_GetFirmwareVersion(Ctx, *Fir_Ver, BlockMode)` | `Master::firmwareVersion()` + `request.get(uint16_t &out)` | |
+| `I7565CPM_GetCANStatus(Ctx, *bStatus)` | `Master::canStatus()` + `request.get(uint8_t &out)` | стало неблокирующим, как остальные |
 | `I7565CPM_SetMasterMode(Ctx, Mode, BlockMode)` | `Master::setListenOnly(bool)` | |
-| `I7565CPM_GetMasterMode(Ctx, *Mode, BlockMode)` | `Master::masterMode(uint8_t &out)` | |
+| `I7565CPM_GetMasterMode(Ctx, *Mode, BlockMode)` | `Master::masterMode()` + `request.get(uint8_t &out)` | |
 
 ## Управление узлами и EDS
 
@@ -85,16 +85,16 @@
 | `I7565CPM_RemoveNode(Ctx, Node, BlockMode)` | `Master::removeNode(id)` | |
 | `I7565CPM_RemoveAndResetNode(Ctx, Node, BlockMode)` | `Master::removeAndResetNode(id)` | |
 | `I7565CPM_DelayAndResponseTimeout(Ctx, Node, Delay, ResTimeout, BlockMode)` | `Node::setResponseTiming(delay, responseTimeout)` | |
-| `I7565CPM_ScanNode(Ctx, S_Node, E_Node, *NodeList, BlockMode)` | `Master::scan(FixedArray<NodeId, kMaxNodeIds> &out)` | диапазон всегда 1..127; результат — список узлов, а не 16-байтная маска |
-| `I7565CPM_GetNodeList(Ctx, *NodeList, BlockMode)` | `Master::nodeList(FixedArray<NodeId, kMaxNodeIds> &out)` | то же |
-| `I7565CPM_EDS_Load(Ctx, Node, FilePath, DelayTime, ResTimeout, BlockMode)` | `EdsFile::load(path, node)` + `Master::configureFromEds(id, eds, delay, responseTimeout)` | без фонового потока и «липкого» статуса: возвращённый `Request` завершится вместе со всей цепочкой; коды 0x32/0x33 заменены на `Error::InvalidArgument` (`InvalidArgument` также при отсутствии `[1000]`) |
+| `I7565CPM_ScanNode(Ctx, S_Node, E_Node, *NodeList, BlockMode)` | `Master::scan()` + `request.get(NodeList &out)` | диапазон всегда 1..127; результат — список узлов, а не 16-байтная маска |
+| `I7565CPM_GetNodeList(Ctx, *NodeList, BlockMode)` | `Master::nodeList()` + `request.get(NodeList &out)` | то же |
+| `I7565CPM_EDS_Load(Ctx, Node, FilePath, DelayTime, ResTimeout, BlockMode)` | `EdsFile::load(path, node, eds)` + `Master::configureFromEds(id, eds, delay, responseTimeout)` | без фонового потока и «липкого» статуса: возвращённый `Request` завершится вместе со всей цепочкой; коды 0x32/0x33 заменены на `Error::InvalidArgument` (`InvalidArgument` также при отсутствии `[1000]`) |
 
 ## NMT
 
 | Старая функция | Новый API | Отличия |
 |---|---|---|
 | `I7565CPM_NMTChangeState(Ctx, Node, State, BlockMode)` | `Node::nmt(NmtCommand)` | `NmtCommand` — типизированные константы вместо чисел 1/2/128/129/130 |
-| `I7565CPM_NMTGetState(Ctx, Node, *State, BlockMode)` | `Node::nmtState(NmtState &out)` | |
+| `I7565CPM_NMTGetState(Ctx, Node, *State, BlockMode)` | `Node::nmtState()` + `request.get(NmtState &out)` | |
 | `I7565CPM_NMTGuarding(Ctx, Node, GuardTime, LifeTime, BlockMode)` | `Node::startGuarding(guardTime, lifeTime)` | |
 | `I7565CPM_NMTHeartbeat(Ctx, Node, ProduceTime, ConsumeTime, BlockMode)` | `Node::startHeartbeat(produceTime, consumeTime)` | |
 
@@ -102,7 +102,7 @@
 
 | Старая функция | Новый API | Отличия |
 |---|---|---|
-| `I7565CPM_SDOReadData(Ctx, Node, Index, SubIndex, *RDLen, *RData, BlockMode)` | `node.sdo(index, sub).read(SdoData &out)` | сегментированные ответы собираются в один блок в памяти — файл `.seg` и `SDOReadFile` не нужны; abort → `Error::Aborted`, код в `data()` |
+| `I7565CPM_SDOReadData(Ctx, Node, Index, SubIndex, *RDLen, *RData, BlockMode)` | `node.sdo(index, sub).read()` + `request.get(SdoData &out)` | сегментированные ответы собираются в один блок в памяти — файл `.seg` и `SDOReadFile` не нужны; abort → `Error::Aborted`, код в `data()` |
 | `I7565CPM_SDOReadFile(Ctx, Node, Index, SubIndex, Start, Len, *RDLen, *RData)` | не нужен: весь объект — в `out` | `out` — `SdoData` (буфер `kSdoDataMax` = 16 КиБ); больше — `Error::LimitExceeded`; одновременных сегментированных чтений — 2 (`kSdoBufferCount`), третье — `Error::Busy` |
 | `I7565CPM_SDOWriteData(Ctx, Node, Index, SubIndex, TDLen, *TData, *RDLen, *RData, BlockMode)` | `node.sdo(index, sub).write(data)` | данные ответа устройства не возвращаются (при обычной записи они пусты); abort → `Error::Aborted`; больше 248 байт — `Error::LimitExceeded` |
 | `I7565CPM_SDOAbortTransmit(Ctx, Node, Index, SubIndex, TData, BlockMode)` | `node.sdo(index, sub).abort(code)` | |
@@ -116,7 +116,7 @@
 | `I7565CPM_PDORemote(Ctx, Cobid, *DLen, *RData, BlockMode)` | `Pdo::remote(out)` | |
 | `I7565CPM_PDORemote_Fast(Ctx, Cobid)` | `Pdo::remoteFast()` | возвращает `bool` |
 | `I7565CPM_SetPDORemotePolling(Ctx, PDOCnt, *Cobid, PollingTime, BlockMode)` | `Master::setPdoRemotePolling(cobIds, period)` | `cobIds` — `FixedArray<CobId, kMaxPdosPerPolling>`; пустой список — `Error::InvalidArgument`, больше 125 не влезает по типу |
-| `I7565CPM_GetPDOLastData(Ctx, Cobid, *IsNew, *DLen, *Data, BlockMode)` | `Pdo::readLast(out)` | флаг `IsNew` не возвращается: данных нет → `Error::NoData` |
+| `I7565CPM_GetPDOLastData(Ctx, Cobid, *IsNew, *DLen, *Data, BlockMode)` | `Pdo::readLast()` + `request.get(Bytes &out)` | флаг `IsNew` не возвращается: данных нет → `Error::NoData` |
 | `I7565CPM_GetMultiPDOData(Ctx, PDOCnt, *Cobid, *IsNew, *DLen, *Data, BlockMode)` | `Master::readPdos(PdoRead &io)` | вызывающий заполняет `io.cobIds` (`FixedArray<CobId, 25>`), библиотека — `io.results` (`PdoData { cobId, isNew, data ≤ 8 байт }`); пустой список — `Error::InvalidArgument`; LEN кадра всегда согласован с телом |
 
 ## PDO: конфигурация
@@ -129,13 +129,13 @@
 | `I7565CPM_RemovePDO_List(Ctx, Node, Cobid, Entry, BlockMode)` | `Node::removePdo(cobId, entry)` | |
 | `I7565CPM_DynamicPDO(Ctx, Node, Cobid, RxTx, Entry, EntryData, BlockMode)` | `Node::definePdoEntry(cobId, dir, entry, value)` | |
 | `I7565CPM_ChangePDOID(Ctx, Old, New, BlockMode)` | `Pdo::changeId(newId)` | |
-| `I7565CPM_GetPDOMapInfo(Ctx, Cobid, …, BlockMode)` | `Pdo::info(PdoMapping &out)` | |
+| `I7565CPM_GetPDOMapInfo(Ctx, Cobid, …, BlockMode)` | `Pdo::info()` + `request.get(PdoMapping &out)` | |
 | `I7565CPM_PDOUseEntry(Ctx, Cobid, Entry, BlockMode)` | `Pdo::setUsedEntries(entry)` | |
 | `I7565CPM_PDOTxType(Ctx, Cobid, Tx_Type, BlockMode)` | `Pdo::setTxType(txType)` | |
 | `I7565CPM_PDOEventTimer(Ctx, Cobid, Timer, BlockMode)` | `Pdo::setEventTimer(timer)` | |
 | `I7565CPM_PDOInhibitTime(Ctx, Cobid, Time, BlockMode)` | `Pdo::setInhibitTime(time)` | в оригинале всегда возвращала 13; здесь ответ ждётся как обычно |
-| `I7565CPM_GetRxPDOID(Ctx, Node, *PDO_Cnt, *Id_List, BlockMode)` | `Node::pdoIds(PdoDirection::Rx, FixedArray<CobId, kMaxPdoIds> &out)` | |
-| `I7565CPM_GetTxPDOID(Ctx, Node, *PDO_Cnt, *Id_List, BlockMode)` | `Node::pdoIds(PdoDirection::Tx, FixedArray<CobId, kMaxPdoIds> &out)` | |
+| `I7565CPM_GetRxPDOID(Ctx, Node, *PDO_Cnt, *Id_List, BlockMode)` | `Node::pdoIds(PdoDirection::Rx)` + `request.get(PdoIdList &out)` | |
+| `I7565CPM_GetTxPDOID(Ctx, Node, *PDO_Cnt, *Id_List, BlockMode)` | `Node::pdoIds(PdoDirection::Tx)` + `request.get(PdoIdList &out)` | |
 
 ## SYNC
 
@@ -143,9 +143,9 @@
 |---|---|---|
 | `I7565CPM_ChangeSYNCID(Ctx, Node, Cobid, BlockMode)` | `Node::setSyncId(cobId)` | |
 | `I7565CPM_SetSYNC_List(Ctx, Node, Cobid, BlockMode)` | `Node::listSyncId(cobId)` | |
-| `I7565CPM_GetSYNCID(Ctx, Node, *Cobid, BlockMode)` | `Node::syncId(CobId &out)` | |
+| `I7565CPM_GetSYNCID(Ctx, Node, *Cobid, BlockMode)` | `Node::syncId()` + `request.get(CobId &out)` | |
 | `I7565CPM_SendSYNCMsg(Ctx, Cobid, Timer, Times, BlockMode)` | `Master::sendSync(cobId, period, times)` | |
-| `I7565CPM_GetCyclicSYNCInfo(Ctx, *Cobid, *Timer, *Times, BlockMode)` | `link.send(Cmd::GetCyclicSync, IdKind::None, 0)` | обёртки нет: ответ — 5 записей по 8 байт в `data()` |
+| `I7565CPM_GetCyclicSYNCInfo(Ctx, *Cobid, *Timer, *Times, BlockMode)` | `master.send(Cmd::GetCyclicSync, IdKind::None, 0)`, разбор `data()` вручную | обёртки нет: ответ — 5 записей по 8 байт в `data()` |
 
 ## EMCY
 
@@ -153,8 +153,8 @@
 |---|---|---|
 | `I7565CPM_ChangeEMCYID(Ctx, Node, Cobid, BlockMode)` | `Node::setEmcyId(cobId)` | |
 | `I7565CPM_SetEMCY_List(Ctx, Node, Cobid, BlockMode)` | `Node::listEmcyId(cobId)` | |
-| `I7565CPM_GetEMCYID(Ctx, Node, *Cobid, BlockMode)` | `Node::emcyId(CobId &out)` | |
-| `I7565CPM_ReadLastEMCY(Ctx, Node, *IsNew, *Data, BlockMode)` | `Node::lastEmcy(EmcyEvent &out)` | `IsNew` не возвращается; EMCY не было → `Error::NoData`; того же можно ждать в `EventSink` как `EmcyEvent` |
+| `I7565CPM_GetEMCYID(Ctx, Node, *Cobid, BlockMode)` | `Node::emcyId()` + `request.get(CobId &out)` | |
+| `I7565CPM_ReadLastEMCY(Ctx, Node, *IsNew, *Data, BlockMode)` | `Node::lastEmcy()` + `request.get(EmcyEvent &out)` | `IsNew` не возвращается; EMCY не было → `Error::NoData`; того же можно ждать в `EventSink` как `EmcyEvent` |
 
 ## События: ISR и чтение очередей
 
@@ -193,9 +193,9 @@ master.setEventSink(&onEvent, &app);
 
 | Старая функция | Новый API | Статус |
 |---|---|---|
-| `I7565CPM_ResponseMasterSDO(Ctx, ResType, Index, SubIndex, Len, *Data)` | — | не реализовано. Кадр 0x41 собирается вручную и отправляется `Link::writeRaw`; подтверждение устройства оригинал ждал через запись события 0x41 — здесь ждать нечем |
+| `I7565CPM_ResponseMasterSDO(Ctx, ResType, Index, SubIndex, Len, *Data)` | — | не реализовано. Кадр 0x41 собирается вручную и отправляется `Master::send`; подтверждение устройства оригинал ждал через запись события 0x41 — здесь ждать нечем |
 | `I7565CPM_ResponseMasterPDO(Ctx, CobId, Len, *Data)` | — | не реализовано; то же для кадра 0x42 |
-| `I7565CPM_MasterSendBootupMsg(Ctx, BlockMode)` | — | не реализовано. Кадр `{':',1,0x49}` уходит `Link::writeRaw` (ответа устройство не присылает) |
+| `I7565CPM_MasterSendBootupMsg(Ctx, BlockMode)` | — | не реализовано. Кадр `{':',1,0x49}` отправляется `Master::send` (ответа устройство не присылает) |
 
 Входящие события slave-режима при этом разбираются и приходят в `EventSink`
 (см. предыдущий раздел) — не реализована только ответная часть.

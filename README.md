@@ -11,7 +11,7 @@
   памяти и без внутренних потоков.
 - Код написан по правилам MISRA C++:2023 (см. [Соответствие MISRA](#соответствие-misra-c2023)).
 - Платформы: Windows (Win32 Comm API) и Linux (termios).
-- Объём: ~3800 строк библиотеки вместе с заголовками, 71 тест.
+- Объём: ~4050 строк библиотеки вместе с заголовками, 77 тестов.
 
 ## Содержание
 
@@ -26,12 +26,17 @@
 ## Архитектура
 
 ```
-Уровень 4   Master ── Node ── Pdo / SdoObject      фасад для пользователя
-Уровень 3   Event, Request, PdoMapping, NodeId...  типы-значения
-Уровень 2   Link  (FrameReader)                    запрос-ответ, события, служебные кадры
-Уровень 1   ISerialPort ── ComPort                 транспорт
+Фасад       Master ── Node ── Pdo / SdoObject      команды пользователя; результат — Request::get()
+Канал       Link (FrameReader)                      запрос-ответ, рукопожатие, события, keep-alive
+Транспорт   ISerialPort ── ComPort                 последовательный порт
             IClock ────── SteadyClock              монотонное время
+Фундамент   Frame, Decode, Types, Buffer, Config, Error, ByteOrder — общий для всех слоёв
+Сбоку       EdsFile — чтение EDS-файла (только для Master::configureFromEds)
 ```
+
+Зависимости направлены только вниз: граф `#include` ацикличен, `Node`/`Pdo`/`SdoObject`
+знают только `Master`, `Master` — только `Link`, `Link` — только транспорт и `Frame`.
+Знание о формате кадра собрано в `Frame`, разбор ответов — в `decode()`.
 
 | Класс | Заголовок | Роль |
 |---|---|---|
@@ -41,14 +46,17 @@
 | `ComPort` | `cpm/ComPort.hpp` | реализация: Windows / Linux (дескриптор ОС — `ComPortNative.hpp`) |
 | `IClock` | `cpm/IClock.hpp` | интерфейс времени (`nowMs`, `sleepFor`) |
 | `SteadyClock` | `cpm/SteadyClock.hpp` | системные монотонные миллисекунды |
-| `FrameReader` | `cpm/FrameReader.hpp` | сборка кадров `':' LEN payload` из потока байт |
-| `Link` | `cpm/Link.hpp` | `send()`, `poll()`: сопоставление ответов, таймауты, сегменты SDO, события, keep-alive |
-| `Request` | `cpm/Link.hpp` (`Link::Request`) | дескриптор запроса: состояние, статус, данные, `cancel()`, `release()` |
-| `Master` | `cpm/Master.hpp` | `start()`, `shutdown()`, `addNode()`, `scan()`, `sendSync()`, `configureFromEds()`, `poll()` |
+| `FrameReader` | `cpm/FrameReader.hpp` | сборка входящих кадров `':' LEN payload` из потока байт |
+| `Frame` | `cpm/Frame.hpp` | сборка исходящих кадров: `command`, `cancel`, `tagOnly` — единственное место |
+| `ReplyForm`, `replyForm()` | `cpm/Types.hpp` | форма тела ответа по классу команды; по ней `Link` решает, как разбирать |
+| `Link` | `cpm/Link.hpp` | `handshake()`, `send()`, `poll()`, `nextDueIn()`: сопоставление ответов, таймауты, сегменты SDO, события, keep-alive |
+| `Request` | `cpm/Link.hpp` (`Link::Request`) | дескриптор запроса по значению: состояние, статус, данные, `get()`, `cancel()`, `release()` |
+| `decode()`, `Request::get()` | `cpm/Decode.hpp` | разбор готового ответа в тип приёмника (`NodeList`, `CobId`, `SdoData`, `PdoMapping`…) |
+| `Master` | `cpm/Master.hpp` | `start()`, `shutdown()`, `addNode()`, `scan()`, `sendSync()`, `configureFromEds()`, `poll()`, `pollDueIn()` |
 | `Node` | `cpm/Node.hpp` | NMT, Heartbeat/Guarding, SDO, SYNC/EMCY COB-ID, установка PDO |
 | `Pdo` | `cpm/Pdo.hpp` | чтение/запись/RTR, параметры передачи, описание PDO |
 | `SdoObject` | `cpm/SdoObject.hpp` | `read()`, `write()`, `abort()` одной записи словаря |
-| `EdsFile` | `cpm/Eds.hpp` | чтение EDS-файла с разворотом `$NODEID` (поиск по тексту, без таблиц) |
+| `EdsFile` | `cpm/Eds.hpp` | чтение EDS-файла с разворотом `$NODEID` (поиск по тексту, без таблиц); не копируется |
 
 `Node`, `Pdo`, `SdoObject` — лёгкие дескрипторы (ссылка на `Master` + свой id),
 собственного состояния не имеют и не могут «провиснуть».
@@ -56,14 +64,17 @@
 ### Модель обмена
 
 1. Пользователь вызывает метод фасада — библиотека отправляет кадр и сразу
-   возвращает `Request&`.
+   возвращает `Request` по значению. Отправить нельзя (порт закрыт, пул занят,
+   мастер не запущен) — возвращается готовый запрос с `error()`.
 2. Пользователь вызывает `Master::poll()` из своего цикла или таймера. Внутри
    `poll` читается порт, ответы раскладываются по запросам, порождаются
    события, отправляются keep-alive и запросы следующего сегмента SDO,
-   закрываются просроченные запросы.
-3. Когда `request.ready()` — читаются `ok()`, `error()`, `status()`, `data()`;
-   выходной параметр метода (`out`) уже заполнен.
-4. `request.release()` возвращает дескриптор в пул.
+   закрываются просроченные запросы. Когда звонить в следующий раз —
+   `Master::pollDueIn()`.
+3. Когда `request.ready()` — читаются `ok()`, `error()`, `status()`; данные —
+   `request.get(out)`: тип `out` задаёт разбор, `false` — ответ короткий или
+   запрос не `ok()` (тогда `out` не меняется).
+4. `request.release()` возвращает слот в пул.
 
 Всё неблокирующее, кроме `Master::start()` (рукопожатие, до ~100 мс).
 
@@ -87,20 +98,28 @@ cpm::Master master{link};
 
 port.open("COM5", 921600);                       // Linux: "/dev/ttyUSB0"
 
-cpm::Request *start = master.start(cpm::NodeId{0}, cpm::BaudRate::k125k);
-if (start == nullptr) { /* master.error(): HandshakeFailed / OpenFailed ... */ }
+cpm::Request start = master.start(cpm::NodeId{0}, cpm::BaudRate::k125k);
+if (start.slot == nullptr) { /* start.error(): HandshakeFailed / InvalidArgument ... */ }
+while (!start.ready()) master.poll();            // не освобождайте start до готовности
+start.release();
 
 cpm::Node node = master.node(cpm::NodeId{7});
-cpm::Request &added = master.addNode(node.id(), std::chrono::milliseconds{0},
-                                     std::chrono::milliseconds{300});
-while (!added.ready()) master.poll();            // ~раз в 1–5 мс
+cpm::Request added = master.addNode(node.id(), std::chrono::milliseconds{0},
+                                    std::chrono::milliseconds{300});
+while (!added.ready()) master.poll();            // ~раз в 1–5 мс; срок — master.pollDueIn()
 added.release();
 
 cpm::SdoData value;                              // фиксированный буфер 16 КиБ
-cpm::Request &rd = node.sdo(0x1017, 0).read(value);
+cpm::Request rd = node.sdo(0x1017, 0).read();
 while (!rd.ready()) master.poll();
-if (rd.ok()) { /* value[0 .. value.size()) — данные объекта */ } else { /* rd.error() */ }
+if (rd.get(value)) { /* value[0 .. value.size()) — данные объекта */ } else { /* rd.error() */ }
 rd.release();
+
+cpm::FixedArray<cpm::NodeId, cpm::kMaxNodeIds> nodes;
+cpm::Request scan = master.scan();
+while (!scan.ready()) master.poll();
+const bool scanned = scan.get(nodes);            // false — запрос не ok() или ответ короткий
+scan.release();
 
 cpm::Bytes data;
 data.push_back(1);
@@ -135,11 +154,19 @@ port.close();
 
 | Проверка | Смысл |
 |---|---|
-| `request.ready()` | ответ получен (или запрос завершён с ошибкой) |
+| `request.ready()` | ответ получен (или запрос завершён с ошибкой; отказ без слота — сразу) |
 | `request.ok()` | `ready()`, нет ошибки библиотеки и статус устройства 0 |
-| `request.error()` | `Timeout`, `SendFailed`, `Aborted`, `NoData`, `Cancelled`... — см. `cpm/Error.hpp` |
+| `request.error()` | `Timeout`, `SendFailed`, `Aborted`, `NoData`, `Cancelled`, `PoolExhausted`... — см. `cpm/Error.hpp` |
 | `request.status()` | байт статуса устройства, возвращается как есть при `error() == None` |
-| `request.data()` | `DataView` — тело ответа; для SDO — данные объекта, при abort — код abort |
+| `request.get(out)` | `true` — запрос `ok()` и ответ разобран в `out`; иначе `out` не меняется |
+| `request.data()` | `DataView` — тело ответа как есть; для SDO — данные объекта, при abort — код abort |
+
+Типы приёмников для `get()`: `FixedArray<NodeId, kMaxNodeIds>` (`scan`, `nodeList`),
+`FixedArray<CobId, kMaxPdoIds>` (`pdoIds`), `PdoRead` (`readPdos`: `cobIds` заполняет
+вызывающий), `PdoMapping` (`info`), `EmcyEvent` (`lastEmcy`), `CobId`, `NmtState`,
+`std::uint16_t` (`firmwareVersion`), `std::uint8_t` (`masterMode`, `canStatus`),
+`Bytes` (`readLast`, `remote`), `SdoData` (`SdoObject::read`). Новый тип — одна
+перегрузка `decode()` в `cpm/Decode.hpp` / `src/Decode.cpp`.
 
 Значения статусов устройства в коде не определены — их следует смотреть в
 руководстве к I-7565-CPM.
@@ -187,18 +214,18 @@ sh build.sh format-fix   # переформатировать исходники
 
 ### Тесты
 
-`test/` — 71 тест без железа: `FakePort` (двойник порта), `FakeDevice`
-(упрощённая прошивка), `FakeClock` (время двигает тест). Формы исходящих
-кадров сверены с записями трафика оригинальной DLL
-(`../I7565CPM_reconstructed/test/test_runs/*/log.dev.log`). Каркас — без
-макросов: тест — именованная функция `void(TestContext &)`, набор — массив
-`TestCase`; обработчики устройства — именованные функции с контекстом.
+`test/` — 77 тестов без железа; двойники (`FakePort` — порт, `FakeDevice` —
+упрощённая прошивка, `FakeClock` — время двигает тест) лежат в `test_support/` —
+ими пользуется и пример. Формы исходящих кадров сверены с записями трафика
+оригинальной DLL (`../I7565CPM_reconstructed/test/test_runs/*/log.dev.log`).
+Каркас — без макросов: тест — именованная функция `void(TestContext &)`, набор —
+массив `TestCase`; обработчики устройства — именованные функции с контекстом.
 
 | Файл | Что проверяет |
 |---|---|
 | `test_frame_reader.cpp` | сборка кадров: дробление, мусор, LEN 255, reset |
-| `test_link.cpp` | кадры команд и отмен, сопоставление по id, `'('`, таймаут, SDO abort/сегменты, флаги 0xFF, события 0x40, keep-alive, пул |
-| `test_master.cpp` | `start`/`shutdown`, кадры всех методов фасада, декодирование ответов, цепочка EDS |
+| `test_link.cpp` | сборка кадров `Frame`, таблица форм ответов, кадры команд и отмен, сопоставление по id, `'('`, таймаут, SDO abort/сегменты, флаги 0xFF, события 0x40, keep-alive, `nextDueIn`, пул, отказы без слота, `Request::get` |
+| `test_master.cpp` | `start`/`shutdown`, кадры всех методов фасада, единый путь отправки, `pollDueIn`, декодирование ответов, цепочка EDS |
 | `test_eds.cpp` | разбор секций, чисел, `$NODEID`, загрузка файла |
 
 Прогон под санитайзерами (в образе `cpm-dev`):
@@ -231,7 +258,7 @@ g++ -std=c++17 -g -O0 -fsanitize=address,undefined -Iinclude src/*.cpp src/platf
 
 | Оригинал | Здесь |
 |---|---|
-| `BlockMode` у 51 функции, коды `CPM_Wait`/`CPM_Processing`, повторный вызов той же функции для опроса | `Request&` + `poll()`: состояние читается у дескриптора |
+| `BlockMode` у 51 функции, коды `CPM_Wait`/`CPM_Processing`, повторный вызов той же функции для опроса | `Request` + `poll()`: состояние читается у дескриптора, результат — `request.get(out)` |
 | две таблицы записей ожидания (`g_pdo`, `g_sdo`, суммарно ~5 МБ на 8 слотов) | пул из 16 дескрипторов + 2 буфера по 16 КиБ |
 | 7 очередей событий + 14 ISR + 7 геттеров | один `Event` в `EventSink` (функция + контекст) |
 | RX-поток внутри DLL, ISR из чужого потока | внутренних потоков нет; всё выполняется в `poll()` вызывающего |
@@ -253,15 +280,16 @@ grep-сканом библиотеки (`include/`, `src/`):
 | Нет исключений, RTTI, `goto` | 0 вхождений; ошибки — `Error` + `Request` |
 | Нет `auto` | 0 вхождений, все типы выписаны |
 | Нет C-style cast, `reinterpret_cast`, `const_cast`, `dynamic_cast` | 0 вхождений; только `static_cast` |
-| Нет `friend` | `Request` — дескриптор `{Link*, RequestSlot*}`, состояние — открытая запись `Link::RequestSlot` (правило 14.1.1: члены либо все public, либо все private); `Master::send` публичен |
-| Нет лямбд и `std::function` | колбэки — `void (*)(…, void *ctx)`: `Request::Completion`, `EventSink`, `FrameHandler`; 0 лямбд |
+| Нет `friend` | `Request` — дескриптор `{Link*, RequestSlot*, Error, Cmd}` с открытыми полями, состояние — открытая запись `Link::RequestSlot` (правило 14.1.1: члены либо все public, либо все private); `Master::send` публичен |
+| Нет лямбд и `std::function` | колбэки — `void (*)(…, void *ctx)`: `EventSink`, `FrameHandler`; 0 лямбд; результат запроса читается `get()`, без колбэка завершения |
+| Шаблоны | только `FixedArray`, `BasicView`, `assignView`, `Request::get<T>` (одно выражение); типозависимый разбор — перегрузки `decode()` в `src/Decode.cpp` |
 | Нет функциональных макросов | макросы — только include guards (`#ifndef/#define/#endif`, без `#pragma once` и `#undef`) |
 | Знаковые/беззнаковые, сужения | компилируется с `-Wconversion -Wsign-conversion -Werror`; индексы — `std::size_t`, преобразования — `static_cast` |
 | Инициализация | у каждого поля и переменной есть инициализатор; буферы `{}` |
 | `switch` | везде `default`, без fallthrough (ветки RPDO/TPDO цепочки EDS разнесены в `pdoEdsStep`) |
 | Один выход из функции | во всех функциях библиотеки один `return` |
 | Интерфейсы | `ISerialPort`, `IClock` — чисто виртуальные с префиксом `I`; реализации — `override final` |
-| Конструкторы и правило пяти | однопараметрические `explicit`; классы с ресурсом/ссылками — копирование и перемещение `= delete` |
+| Конструкторы и правило пяти | однопараметрические `explicit`; классы с ресурсом/ссылками — копирование и перемещение `= delete` (`EdsFile` — тоже: 256 КиБ); `Request` — копируемый дескриптор без владения |
 | Члены | camelCase без суффикса; `enum class` с явным базовым типом |
 
 Сознательные отступления (advisory-правила, отмечены в коде):
@@ -288,7 +316,7 @@ grep-сканом библиотеки (`include/`, `src/`):
    требует — отключить.
 2. **Обязательность keep-alive** `':' 01 40` каждые ~5 мс и его минимальный
    период (`LinkOptions::keepAlive`, `keepAlivePeriod`). Пока включён — `poll()`
-   нужно вызывать не реже этого периода.
+   нужно вызывать не реже этого периода; срок подсказывает `Master::pollDueIn()`.
 3. **Порядок байтов `PDOWrite_Fast`**: `protocol.md` говорит `DLen, Offset`,
    реконструкция — `Offset, DLen`. Здесь принят вариант реконструкции
    (`Pdo::writeFast`); сверьте по трафику утилиты `CPMUtility`.

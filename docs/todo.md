@@ -121,13 +121,13 @@ SDO-запись (пункт 8), очередь boot-up после `shutdown` (�
 
 **Как сделать.** Механизм уже есть: статусный кадр подтверждения
 `{0xC1, id, x, status}` сопоставляется запросу по классу, поэтому хватает
-обычного `Master::send` с `IdKind::None`.
+обычного `Master::send` с `IdKind::None`; результат — готовый `Request` по значению.
 
 | Метод | Кадр | Запись |
 |---|---|---|
 | `Master::respondSdo(bool isWrite, uint16_t index, uint8_t sub, DataView data)` | `':' 09 41 <cmd> <idx lo> <idx hi> <sub> <4 байта данных>` — всегда 11 байт | ожидание статуса `0xC1` |
 | `Master::respondPdo(CobId, DataView data)` | `':' (4+Len) 42 <cob lo> <cob hi> <Len> <данные>` | ожидание статуса `0xC2` |
-| `Master::sendBootup()` | `':' 01 49` — без ответа | `Link::writeRaw`, вернуть `bool` |
+| `Master::sendBootup()` | `':' 01 49` — без ответа | `Master::sendUnconfirmed`, вернуть `bool` |
 
 - `<cmd>`: ответ на чтение — `0x43 | ((4 - Len) << 2)` для `Len` 1..4
   (`0x4F`, `0x4B`, `0x47`, `0x43`); ответ на запись — `0x60`, данные пустые.
@@ -137,12 +137,12 @@ SDO-запись (пункт 8), очередь boot-up после `shutdown` (�
 - PDO: `Len` 1..8.
 
 ```cpp
-Request &Master::respondSdo(bool isWrite, uint16_t index, uint8_t sub, DataView data) {
-  Request *result = nullptr;
+Request Master::respondSdo(bool isWrite, uint16_t index, uint8_t sub, DataView data) {
+  Request result;
   if (selfId.value == 0) {                                    // slave-режим не включён
-    result = &channel.reject(Error::NotStarted, Cmd::RespondSdo);
+    result = channel.reject(Error::NotStarted, Cmd::RespondSdo);
   } else if (data.size() > 4 || (!isWrite && data.empty())) {
-    result = &channel.reject(Error::InvalidArgument, Cmd::RespondSdo);
+    result = channel.reject(Error::InvalidArgument, Cmd::RespondSdo);
   } else {
     // params = <cmd><idx lo><idx hi><sub><4 байта данных> — 8 байт, LEN = 9
     Bytes p;
@@ -153,9 +153,9 @@ Request &Master::respondSdo(bool isWrite, uint16_t index, uint8_t sub, DataView 
       p.push_back(0);
     for (std::size_t i = 0; i < data.size(); i++)
       p[4 + i] = data[i];
-    result = &send(Cmd::RespondSdo, IdKind::None, 0, DataView(p));
+    result = send(Cmd::RespondSdo, IdKind::None, 0, DataView(p));
   }
-  return *result;
+  return result;
 }
 ```
 
@@ -180,10 +180,9 @@ struct CyclicSync {           // include/cpm/Types.hpp
 };
 using CyclicSyncList = FixedArray<CyclicSync, 5>;
 
-void onCyclicSyncInfo(Request &r, void *ctx) {              // src/Master.cpp
-  const DataView d = r.data();
-  if (r.ok() && d.size() >= 40) {
-    CyclicSyncList &out = *static_cast<CyclicSyncList *>(ctx);
+bool decode(DataView d, std::uint16_t id, bool ok, CyclicSyncList &out) {   // src/Decode.cpp (+ объявление в Decode.hpp)
+  const bool fits = ok && d.size() >= 40;
+  if (fits) {
     out.clear();
     for (std::size_t i = 0; i < 5; i++) {
       CyclicSync s;
@@ -193,14 +192,16 @@ void onCyclicSyncInfo(Request &r, void *ctx) {              // src/Master.cpp
       out.push_back(s);
     }
   }
+  static_cast<void>(id);
+  return fits;
 }
 
-Request &Master::cyclicSyncInfo(CyclicSyncList &out) {
-  Request &result = send(Cmd::GetCyclicSync, IdKind::None, 0);
-  result.setCompletion(&onCyclicSyncInfo, &out);
-  return result;
+Request Master::cyclicSyncInfo() {                                   // src/Master.cpp
+  return send(Cmd::GetCyclicSync, IdKind::None, 0);
 }
 ```
+
+Результат — `request.get(CyclicSyncList &out)`.
 
 Ответ — 40 байт: 5 записей `{LE16 Cobid, LE16 Timer, LE32 Times}`.
 Тест: кадр `sync_misc_orig/log.dev.log` (`3A 01 20` → `3A 2B 20 00 00 …`).
@@ -220,14 +221,14 @@ Request &Master::cyclicSyncInfo(CyclicSyncList &out) {
 **Как сделать.** Обе команды отправляются существующим механизмом:
 
 ```cpp
-Request &Node::installPdoId(CobId cobId, PdoDirection dir, uint16_t number) {   // 0x13
+Request Node::installPdoId(CobId cobId, PdoDirection dir, uint16_t number) {   // 0x13
   Bytes p = cobParams(cobId);
   p.push_back(static_cast<uint8_t>(dir));
   putLe16(p, number);
   return master.send(Cmd::InstallPdo, IdKind::Node, self.value, DataView(p));
 }
 
-Request &Node::removePdoEntry(CobId cobId, uint8_t entry) {                      // 0x14
+Request Node::removePdoEntry(CobId cobId, uint8_t entry) {                      // 0x14
   Bytes p = cobParams(cobId);
   p.push_back(entry);
   return master.send(Cmd::RemovePdo, IdKind::Node, self.value, DataView(p));
@@ -280,9 +281,9 @@ Request &Node::removePdoEntry(CobId cobId, uint8_t entry) {                     
 
 ```cpp
 enum class AddMode : uint8_t { Auto = 1, Manual = 2 };     // Types.hpp
-Request &Master::addNode(NodeId id, milliseconds delay, milliseconds responseTimeout,
+Request Master::addNode(NodeId id, milliseconds delay, milliseconds responseTimeout,
                          AddMode mode = AddMode::Manual);
-Request &Master::scan(FixedArray<NodeId, kMaxNodeIds> &out, uint8_t first = 1, uint8_t last = 127);
+Request Master::scan(uint8_t first = 1, uint8_t last = 127);
 ```
 
 В кадре 0x0A второй байт параметров — `AddMode`, в кадре 0x08 — `{first, last}`.
