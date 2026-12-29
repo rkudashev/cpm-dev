@@ -225,6 +225,40 @@ void linkTimeout(TestContext &t) {
   checkEq<std::size_t>(t, g.link.pendingCount(), 0, "ничего в полёте");
 }
 
+void linkRequestOutcomes(TestContext &t) {
+  Rig g;
+  Request ok = g.settle(g.link.send(Cmd::NmtGetState, IdKind::Node, 1));
+  checkEq<int>(t, e(ok.state()), e(Request::State::Completed), "ответ со статусом 0 — Completed");
+  check(t, ok.ok(), "Completed со статусом 0 — ok()");
+
+  g.dev.setStatus(0x0A, 9);  // слово устройства: запрос завершён, но не успешен
+  Request st = g.settle(g.link.send(Cmd::AddNode, IdKind::Node, 1));
+  checkEq<int>(t, e(st.state()), e(Request::State::Completed), "ответ со статусом 9 — Completed");
+  check(t, !st.ok(), "статус 9 — не ok()");
+
+  g.dev.answer = false;
+  Request slow = g.link.send(Cmd::NmtGetState, IdKind::Node, 2);
+  g.clock.ms += 1000;
+  g.spin(1);
+  checkEq<int>(t, e(slow.state()), e(Request::State::TimedOut), "таймаут — TimedOut");
+
+  Request cancelled = g.link.send(Cmd::NmtGetState, IdKind::Node, 3);
+  cancelled.cancel();
+  checkEq<int>(t, e(cancelled.state()), e(Request::State::Cancelled), "cancel() — Cancelled");
+
+  Request aborted = g.link.send(Cmd::NmtGetState, IdKind::Node, 4);
+  g.link.abortAll(Error::Cancelled);
+  checkEq<int>(t, e(aborted.state()), e(Request::State::Cancelled), "abortAll(Cancelled) — Cancelled");
+
+  Request rejected = g.link.reject(Error::PortClosed, Cmd::NmtGetState);
+  checkEq<int>(t, e(rejected.state()), e(Request::State::Failed), "отказ без слота — Failed");
+  g.port.failWrite = true;
+  Request failed = g.link.send(Cmd::NmtGetState, IdKind::Node, 5);
+  checkEq<int>(t, e(failed.state()), e(Request::State::Failed), "ошибка записи — Failed");
+  failed.release();
+  checkEq<int>(t, e(failed.state()), e(Request::State::Free), "release() — Free");
+}
+
 void linkMatchesConcurrentRequestsById(TestContext &t) {
   Rig g;
   g.dev.answer = false;
@@ -552,7 +586,7 @@ void linkRejectsAreIndependent(TestContext &t) {
   checkEq<int>(t, static_cast<int>(tooLong.cmd()), static_cast<int>(Cmd::NmtGetState), "и своя команда");
   closed.release();
   closed.release();  // без слота и повторно — ничего не делает
-  checkEq<int>(t, e(closed.state()), e(Request::State::Done), "после release() отказ остаётся Done");
+  checkEq<int>(t, e(closed.state()), e(Request::State::Failed), "после release() отказ остаётся Failed");
   check(t, closed.data().empty(), "данных нет");
   cpm::CobId cobId{0x77};
   check(t, !closed.get(cobId) && cobId.value == 0x77, "get() у отказа — false, out не тронут");
@@ -747,6 +781,7 @@ const TestCase kCases[] = {
     {"link_device_status_is_returned", &linkDeviceStatusIsReturned},
     {"link_processing_status_keeps_waiting_and_cancels", &linkProcessingStatusKeepsWaitingAndCancels},
     {"link_timeout", &linkTimeout},
+    {"link_request_outcomes", &linkRequestOutcomes},
     {"link_matches_concurrent_requests_by_id", &linkMatchesConcurrentRequestsById},
     {"link_unmatched_reply_is_dropped", &linkUnmatchedReplyIsDropped},
     {"link_single_request_matches_any_id", &linkSingleRequestMatchesAnyId},

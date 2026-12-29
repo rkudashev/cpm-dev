@@ -53,11 +53,31 @@ class Link {
  public:
   static constexpr std::size_t kNoSlot = kSdoBufferCount + 1;
 
+  // Исход запроса. Пока идёт обмен — Pending; после — одно из четырёх:
+  // Completed (устройство ответило; слово статуса — отдельно, status()),
+  // Failed (ошибка библиотеки или отказ устройства без ответа), Cancelled
+  // (отменён пользователем, shutdown или закрытием канала), TimedOut.
   enum class RequestState : std::uint8_t {
     Free,
     Pending,
-    Done
+    Completed,
+    Failed,
+    Cancelled,
+    TimedOut
   };
+
+  // Во что превращается запрос, завершённый с данной ошибкой.
+  static constexpr RequestState outcomeOf(Error error) {
+    RequestState result = RequestState::Failed;
+    if (error == Error::None) {
+      result = RequestState::Completed;
+    } else if (error == Error::Cancelled) {
+      result = RequestState::Cancelled;
+    } else if (error == Error::Timeout) {
+      result = RequestState::TimedOut;
+    }
+    return result;
+  }
 
   // Состояние одного обмена «команда -> ответ» — запись без инвариантов:
   // все члены открыты, изменяет их только Link. Заменяет записи ожидания
@@ -97,8 +117,9 @@ class Link {
     Error detachedError = Error::None;
     Cmd detachedCmd = Cmd::Shutdown;
 
-    // Pending, пока идёт обмен; Done — ответ получен или запрос отменён;
-    // Free — слот уже освобождён release(). Без слота — Done.
+    // Pending, пока идёт обмен; затем Completed / Failed / Cancelled /
+    // TimedOut (см. RequestState); Free — слот уже освобождён release().
+    // Отказ без слота — сразу исход по его ошибке.
     State state() const;
     bool ready() const;
     // Ответ получен, библиотечных ошибок нет и устройство вернуло статус 0.

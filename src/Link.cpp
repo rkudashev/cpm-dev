@@ -77,8 +77,8 @@ bool hasEvt(EvtMask mask, std::uint8_t bits) {
 //=========================================================================//
 
 Link::Request::State Link::Request::state() const {
-  // Без слота (отказ до отправки) запрос считается завершённым.
-  return slot == nullptr ? State::Done : slot->state;
+  // Без слота (отказ до отправки) запрос завершён с исходом по его ошибке.
+  return slot == nullptr ? outcomeOf(detachedError) : slot->state;
 }
 
 bool Link::Request::ready() const {
@@ -86,7 +86,7 @@ bool Link::Request::ready() const {
 }
 
 bool Link::Request::ok() const {
-  return slot != nullptr && slot->state == State::Done && slot->error == Error::None && slot->status == 0;
+  return slot != nullptr && slot->state == State::Completed && slot->error == Error::None && slot->status == 0;
 }
 
 Error Link::Request::error() const {
@@ -290,7 +290,7 @@ void Link::finish(Request &r, std::uint8_t status, Error error) {
     RequestSlot &s = *r.slot;
     s.status = status;
     s.error = error;
-    s.state = RequestState::Done;
+    s.state = outcomeOf(error);
     pendingRequests--;
   }
 }
