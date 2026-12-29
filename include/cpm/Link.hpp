@@ -176,10 +176,10 @@ class Link {
   // Кадр отмены для класса/идентификатора. false — у класса нет кадра отмены.
   static bool buildCancelFrame(Bytes &out, std::uint8_t cls, IdKind idKind, std::uint16_t id);
 
-  // Время и порт для рукопожатия (Master::start) — мимо сборщика кадров.
-  std::uint32_t clockNow();
-  std::size_t readRaw(std::uint8_t *dst, std::size_t cap);
-  void sleepFor(milliseconds ms);
+  // Рукопожатие "$00M" -> "!007565CPM" перед InitMaster. Синхронно: ждёт ответ
+  // до ~100 мс (шагами по 5 мс через IClock). PortClosed — порт не открыт;
+  // HandshakeFailed — ответа нет. Остаток ответа в порту пропустит сборщик кадров.
+  Error handshake();
 
  private:
   void onFrame(DataView payload);

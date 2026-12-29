@@ -31,19 +31,7 @@ constexpr std::size_t kNameMax = 64;
 constexpr std::uint8_t kDefaultTxType = 0xFF;
 constexpr std::size_t kEmcyDataLen = 8;
 constexpr std::size_t kNodeMaskBytes = 16;
-constexpr std::int32_t kHandshakeTimeoutMs = 100;
-constexpr std::int32_t kHandshakeSleepMs = 5;
-constexpr std::size_t kHandshakeReplyLen = 10;
-constexpr std::size_t kHandshakeBufLen = 256;
 
-// Рукопожатие: "$00M\0" -> ответ, начинающийся с "!007565CPM".
-constexpr std::array<std::uint8_t, 5> kHello{static_cast<std::uint8_t>('$'), static_cast<std::uint8_t>('0'),
-                                             static_cast<std::uint8_t>('0'), static_cast<std::uint8_t>('M'), 0};
-constexpr std::array<std::uint8_t, kHandshakeReplyLen> kExpected{
-    static_cast<std::uint8_t>('!'), static_cast<std::uint8_t>('0'), static_cast<std::uint8_t>('0'),
-    static_cast<std::uint8_t>('7'), static_cast<std::uint8_t>('5'), static_cast<std::uint8_t>('6'),
-    static_cast<std::uint8_t>('5'), static_cast<std::uint8_t>('C'), static_cast<std::uint8_t>('P'),
-    static_cast<std::uint8_t>('M')};
 constexpr std::array<char, 16> kHexDigits{{'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'}};
 
 using NodeList = FixedArray<NodeId, kMaxNodeIds>;
@@ -285,37 +273,10 @@ Request *Master::start(NodeId self, BaudRate baud) {
   Request *result = nullptr;
   if (!self.valid()) {
     lastError = Error::InvalidArgument;
-  } else if (!channel.writeRaw(DataView(kHello))) {
-    lastError = Error::PortClosed;
   } else {
-    std::array<std::uint8_t, kHandshakeReplyLen> reply{};
-    std::size_t replyLen = 0;
-    bool matched = false;
-    const std::uint32_t deadline = channel.clockNow() + static_cast<std::uint32_t>(kHandshakeTimeoutMs);
-    std::array<std::uint8_t, kHandshakeBufLen> buf{};
-    bool waiting = true;
-    while (waiting) {
-      const std::size_t n = channel.readRaw(buf.data(), buf.size());
-      if (n > 0) {
-        // Пришло что-то другое — первых 10 байт не хватило для совпадения.
-        for (std::size_t i = 0; i < n && replyLen < reply.size(); i++) {
-          reply[replyLen] = buf[i];
-          replyLen++;
-        }
-        matched = replyLen == reply.size() && DataView(reply) == DataView(kExpected);
-      }
-      if (matched) {
-        waiting = false;
-      } else if (static_cast<std::int32_t>(channel.clockNow() - deadline) >= 0) {
-        waiting = false;
-      }
-      if (waiting) {
-        channel.sleepFor(milliseconds{kHandshakeSleepMs});
-      }
-    }
-    if (!matched) {
-      lastError = Error::HandshakeFailed;
-    } else {
+    // Рукопожатие "$00M" -> "!007565CPM": синхронно, до ~100 мс, внутри канала.
+    lastError = channel.handshake();
+    if (lastError == Error::None) {
       Bytes params;
       params.push_back(static_cast<std::uint8_t>(baud));
       Request &r = channel.send(Cmd::InitMaster, IdKind::Node, self.value, DataView(params));

@@ -33,6 +33,19 @@ constexpr std::uint8_t kBaseMask = 0x7F;
 // предела зацикленный ответ устройства не дал бы poll() вернуться.
 constexpr std::size_t kMaxPortReads = 256;
 
+// Рукопожатие (Master::start): "$00M\0" -> ответ, начинающийся с "!007565CPM".
+constexpr std::array<std::uint8_t, 5> kHello{static_cast<std::uint8_t>('$'), static_cast<std::uint8_t>('0'),
+                                             static_cast<std::uint8_t>('0'), static_cast<std::uint8_t>('M'), 0};
+constexpr std::size_t kHandshakeReplyLen = 10;
+constexpr std::array<std::uint8_t, kHandshakeReplyLen> kExpected{
+    static_cast<std::uint8_t>('!'), static_cast<std::uint8_t>('0'), static_cast<std::uint8_t>('0'),
+    static_cast<std::uint8_t>('7'), static_cast<std::uint8_t>('5'), static_cast<std::uint8_t>('6'),
+    static_cast<std::uint8_t>('5'), static_cast<std::uint8_t>('C'), static_cast<std::uint8_t>('P'),
+    static_cast<std::uint8_t>('M')};
+constexpr std::int32_t kHandshakeTimeoutMs = 100;
+constexpr std::int32_t kHandshakeSleepMs = 5;
+constexpr std::size_t kHandshakeBufLen = 256;
+
 // Заголовок сегментированного SDO-ответа: [0x10][node][x]['A'|0][ih][il][sub][total32]
 constexpr std::size_t kSegHeaderLen = 11;
 constexpr std::size_t kSegMarkerOffset = 3;
@@ -202,6 +215,42 @@ bool Link::writeRaw(DataView frame) {
   return port.isOpen() && port.write(frame);
 }
 
+Error Link::handshake() {
+  // "$00M\0" -> ответ, начинающийся с "!007565CPM". Единственное место, где
+  // время движется внутри библиотеки: ждём до kHandshakeTimeoutMs с шагом
+  // kHandshakeSleepMs. Остаток рукопожатия в порту потом пропустит FrameReader.
+  Error result = Error::PortClosed;
+  if (writeRaw(DataView(kHello))) {
+    std::array<std::uint8_t, kHandshakeReplyLen> reply{};
+    std::size_t replyLen = 0;
+    bool matched = false;
+    const std::uint32_t deadline = clock.nowMs() + static_cast<std::uint32_t>(kHandshakeTimeoutMs);
+    std::array<std::uint8_t, kHandshakeBufLen> buf{};
+    bool waiting = true;
+    while (waiting) {
+      const std::size_t n = port.read(buf.data(), buf.size());
+      if (n > 0) {
+        // Пришло что-то другое — первых 10 байт не хватило для совпадения.
+        for (std::size_t i = 0; i < n && replyLen < reply.size(); i++) {
+          reply[replyLen] = buf[i];
+          replyLen++;
+        }
+        matched = replyLen == reply.size() && DataView(reply) == DataView(kExpected);
+      }
+      if (matched) {
+        waiting = false;
+      } else if (elapsed(clock.nowMs(), deadline, 0)) {
+        waiting = false;
+      }
+      if (waiting) {
+        clock.sleepFor(milliseconds{kHandshakeSleepMs});
+      }
+    }
+    result = matched ? Error::None : Error::HandshakeFailed;
+  }
+  return result;
+}
+
 Request &Link::send(Cmd cmd, IdKind idKind, std::uint16_t id, DataView params, std::uint16_t matchId) {
   Request *result = nullptr;
   Bytes frame;
@@ -285,22 +334,6 @@ void Link::setKeepAliveEnabled(bool enabled) {
 
 bool Link::keepAliveEnabled() const {
   return keepAliveOn;
-}
-
-std::uint32_t Link::clockNow() {
-  return clock.nowMs();
-}
-
-std::size_t Link::readRaw(std::uint8_t *dst, std::size_t cap) {
-  std::size_t n = 0;
-  if (port.isOpen()) {
-    n = port.read(dst, cap);
-  }
-  return n;
-}
-
-void Link::sleepFor(milliseconds ms) {
-  clock.sleepFor(ms);
 }
 
 std::size_t Link::portReads() {
