@@ -517,6 +517,42 @@ void linkEventsCombinedMaskAndGarbageBetweenFrames(TestContext &t) {
 
 // --- keep-alive ------------------------------------------------------------
 
+// Трассировщик: считает обращения к линии, помнит первый записанный кадр.
+class CountingTracer : public cpm::ITracer {
+ public:
+  std::size_t tx = 0;
+  std::size_t rxBytes = 0;
+  Bytes firstTx;
+
+  void onFrame(bool outgoing, DataView bytes) override final {
+    if (outgoing) {
+      tx++;
+      if (tx == 1) {
+        static_cast<void>(assignView(firstTx, bytes));
+      }
+    } else {
+      rxBytes += bytes.size();
+    }
+  }
+};
+
+void linkTracerSeesWire(TestContext &t) {
+  Rig g;
+  CountingTracer tracer;
+  g.link.setTracer(&tracer);
+  Request r = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);  // команда + отмена
+  checkEq<std::size_t>(t, tracer.tx, 2, "две записи: команда и кадр отмены");
+  check(t, tracer.firstTx == bytes({0x3A, 0x02, 0x0F, 0x07}), "первый кадр — команда как есть");
+  g.settle(r);
+  check(t, tracer.rxBytes > 0, "прочитанные байты попали в трассировку");
+  check(t, tracer.rxBytes == DataView(statusFrame(0x0F, 7, 0)).size(), "ровно кадр статуса");
+  g.link.setTracer(nullptr);
+  const std::size_t before = tracer.tx;
+  static_cast<void>(g.link.writeRaw(DataView(bytes({0x3A, 0x01, 0x40}))));
+  checkEq<std::size_t>(t, tracer.tx, before, "nullptr — трассировка выключена");
+  r.release();
+}
+
 void linkKeepAlivePeriod(TestContext &t) {
   Rig g;
   g.link.setKeepAliveEnabled(true);
@@ -798,6 +834,7 @@ const TestCase kCases[] = {
     {"link_events_are_parsed", &linkEventsAreParsed},
     {"link_events_combined_mask_and_garbage_between_frames", &linkEventsCombinedMaskAndGarbageBetweenFrames},
     {"link_keep_alive_period", &linkKeepAlivePeriod},
+    {"link_tracer_sees_wire", &linkTracerSeesWire},
     {"link_next_due_in", &linkNextDueIn},
     {"link_rejects_are_independent", &linkRejectsAreIndependent},
     {"link_get_parses_and_rejects_bad_results", &linkGetParsesAndRejectsBadResults},

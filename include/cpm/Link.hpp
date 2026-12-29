@@ -33,6 +33,7 @@
 #include "cpm/Frame.hpp"
 #include "cpm/IClock.hpp"
 #include "cpm/ISerialPort.hpp"
+#include "cpm/ITracer.hpp"
 #include "cpm/Types.hpp"
 
 namespace cpm {
@@ -193,6 +194,10 @@ class Link {
   // ответам (Master — статус узлов). Внутри допустимо читать request.
   using RequestObserver = void (*)(Request &request, void *ctx);
   void setRequestObserver(RequestObserver observer, void *ctx);
+
+  // Трассировка линии: всё, что канал пишет в порт и читает из него (в байтах,
+  // до сборки кадров). nullptr — выключено (по умолчанию).
+  void setTracer(ITracer *tracer);
   void setKeepAliveEnabled(bool enabled);
   bool keepAliveEnabled() const;
 
@@ -230,6 +235,10 @@ class Link {
   void finish(Request &r, std::uint8_t status, Error error);
   bool sendCancelFrame(const Request &r);
   std::size_t portReads();
+  // Единственные точки обращения к порту: запись с трассировкой и трассировка
+  // прочитанного.
+  bool writePort(DataView frame);
+  void traceIncoming(DataView bytes);
   // Буферы сегментированных SDO: занять (kNoSlot — все заняты) / освободить.
   std::size_t acquireSdoBuffer();
   void releaseSdoBuffer(Request &r);
@@ -255,6 +264,7 @@ class Link {
   void *observerCtx = nullptr;
   std::size_t eventsDelivered = 0;
 
+  ITracer *tracer = nullptr;
   bool keepAliveOn = false;
   std::uint32_t lastKeepAliveMs = 0;
   bool polling = false;  // повторный вход в poll() из приёмника событий
