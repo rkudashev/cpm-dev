@@ -1,14 +1,13 @@
 #ifndef CPM_EDSSEQUENCE_HPP
 #define CPM_EDSSEQUENCE_HPP
 
-//=========================================================================//
-// НАСТРОЙКА УЗЛА ПО EDS — ЦЕПОЧКА КОМАНД                                   //
-//=========================================================================//
-// AddNode -> NMT Start -> SYNC COB-ID -> EMCY COB-ID -> RPDO [1400+i] ->
-// TPDO [1800+i] -> InstallPdoList для каждого. Ошибка любого шага —
-// результат всей цепочки. Поток и «липкий» статус оригинального EDS_Load не
-// нужны. Шаги читают EDS по мере необходимости; eds должен жить до
-// завершения цепочки.
+/// @file cpm/EdsSequence.hpp
+/// @brief Настройка узла по EDS — цепочка команд.
+///
+/// AddNode -> NMT Start -> SYNC COB-ID -> EMCY COB-ID -> RPDO [1400+i] ->
+/// TPDO [1800+i] -> InstallPdoList для каждого. Ошибка любого шага —
+/// результат всей цепочки. Поток и «липкий» статус оригинального EDS_Load не
+/// нужны. Шаги читают EDS по мере необходимости.
 
 #include "cpm/Eds.hpp"
 #include "cpm/Sequence.hpp"
@@ -18,12 +17,17 @@ namespace cpm {
 
 class Master;
 
+/// Цепочка настройки узла по EDS. Запускается Master::configureFromEds().
 class EdsSequence : public Sequence {
  public:
   explicit EdsSequence(Link &link);
 
-  // Запустить цепочку. nullptr — пул канала занят или цепочка уже идёт
-  // (проверки аргументов и состояние мастера — в Master::configureFromEds).
+  /// @brief Запустить цепочку.
+  ///
+  /// Проверки аргументов и состояние мастера — в Master::configureFromEds().
+  /// eds должен жить до завершения цепочки.
+  /// @return Указатель на запрос в пуле; nullptr — пул канала занят или
+  ///         цепочка уже идёт.
   Request *start(Master &master, NodeId node, const EdsFile &eds, milliseconds delay, milliseconds responseTimeout);
 
  protected:
