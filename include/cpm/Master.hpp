@@ -57,9 +57,6 @@ class Master {
   Error error() const {
     return lastError;
   }
-  Link &link() {
-    return channel;
-  }
 
   // --- дескрипторы ---
   Node node(NodeId id);
@@ -116,9 +113,17 @@ class Master {
     return channel.nextDueIn();
   }
 
-  // --- низкоуровневый доступ (им пользуются Node/Pdo/SdoObject) ---
+  // --- отправка команд (ими пользуются Node / Pdo / SdoObject и пользователь) ---
   // Отправить команду от имени мастера; до start() — Error::NotStarted.
-  Request &send(Cmd cmd, IdKind kind, std::uint16_t id, DataView params = DataView{});
+  // matchId — id, по которому сопоставляется ответ, если он не совпадает с id
+  // в кадре (класс COB-ID-овый, а в кадр идёт node-id).
+  Request &send(Cmd cmd, IdKind kind, std::uint16_t id, DataView params = DataView{},
+                std::uint16_t matchId = Link::kMatchFrameId);
+  // Уже завершённый запрос с ошибкой — ответ, когда команду отправить нельзя.
+  Request &reject(Error error, Cmd cmd);
+  // Кадр класса COB-ID без ожидания ответа (Pdo::writeFast, Pdo::remoteFast).
+  // false — порт не открыт или запись не удалась.
+  bool sendUnconfirmed(Cmd cmd, std::uint16_t cobId, DataView params);
   // Кадр Cmd::InstallPdoList с параметрами mapping.
   Request &installPdoFrame(NodeId node, const PdoMapping &m);
 

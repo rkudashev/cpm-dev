@@ -199,6 +199,12 @@ void masterNotStartedRejectsCommands(TestContext &t) {
   Request &r = g.master.addNode(NodeId{5});
   check(t, r.ready(), "сразу готов");
   checkEq<int>(t, e(r.error()), e(Error::NotStarted), "NotStarted");
+  // команды с matchId и без id-байта идут тем же путём через Master::send
+  Request &entry = g.master.node(NodeId{5}).definePdoEntry(CobId{0x201}, cpm::PdoDirection::Rx, 1, 0x60000108);
+  checkEq<int>(t, e(entry.error()), e(Error::NotStarted), "definePdoEntry до start");
+  Request &changed = g.master.pdo(CobId{0x201}).changeId(CobId{0x301});
+  checkEq<int>(t, e(changed.error()), e(Error::NotStarted), "changeId до start");
+  checkEq<std::size_t>(t, g.port.writes.size(), 0, "ничего не отправлено");
 }
 
 void masterShutdown(TestContext &t) {

@@ -207,7 +207,7 @@ master.setEventSink(&onEvent, &app);
 | Прямая замена методом | 48 | все команды мастера, узлов, NMT, SDO, PDO, SYNC, EMCY; `InstallPDO` и `RemovePDO` — через классы 0x1C/0x1D |
 | Заменены приёмником событий `setEventSink` | 21 | 14 `Install*ISR`/`Remove*ISR`, 7 геттеров очередей |
 | Не нужны — встроены в другой механизм | 5 | `CreateContext`, `DestroyContext` (объекты на стеке), `SetFunctionTimeout` (`LinkOptions::timeout`), `SDOReadFile` (сегменты в памяти), `GetVersion` |
-| Отправляются напрямую через `Link::send` | 1 | `GetCyclicSYNCInfo` — обёртки нет, ответ в `data()` |
+| Отправляются напрямую через `Master::send` | 1 | `GetCyclicSYNCInfo` — обёртки нет, ответ в `data()` |
 | Не реализовано | 3 | `ResponseMasterSDO`, `ResponseMasterPDO`, `MasterSendBootupMsg` — slave-режим мастера |
 | **Итого** | **78** | |
 

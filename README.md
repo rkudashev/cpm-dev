@@ -225,7 +225,7 @@ g++ -std=c++17 -g -O0 -fsanitize=address,undefined -Iinclude src/*.cpp src/platf
 Не реализовано (опции slave-режима и редко используемое): `RespondSdo` 0x41,
 `RespondPdo` 0x42, `MasterSendBootup` 0x49, `GetCyclicSync` 0x20, `InstallPdo`
 0x13, `RemovePdo` 0x14. Классы объявлены в `cpm/Types.hpp`; при необходимости
-отправляются напрямую через `Link::send()`.
+отправляются напрямую через `Master::send()`.
 
 ## Отличия от оригинальной библиотеки
 

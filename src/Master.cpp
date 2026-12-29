@@ -205,13 +205,6 @@ bool sectionNumber(const EdsFile &eds, std::uint16_t index, std::uint8_t sub, st
   return eds.number(TextView(name.data(), nameLen), viewOfCString("DefaultValue", kNameMax), out);
 }
 
-// Кадр класса 0x30/0x31: {LE16(cobid)} + параметры.
-Bytes makeFrame(std::uint8_t cmd, std::uint16_t cobId, DataView params) {
-  Bytes f;
-  static_cast<void>(Frame::command(f, cmd, IdKind::Cob, cobId, params));
-  return f;
-}
-
 // Параметры кадра класса 0x30: {Offset, DLen, данные, tail}.
 Bytes pdoWriteParams(DataView data, std::uint8_t offset, std::uint8_t tail) {
   Bytes p;
@@ -250,14 +243,27 @@ SdoObject::SdoObject(Master &owner, NodeId node, ObjectIndex idx) : master(owner
 Master::Master(Link &link) : channel(link) {
 }
 
-Request &Master::send(Cmd cmd, IdKind kind, std::uint16_t id, DataView params) {
+Request &Master::send(Cmd cmd, IdKind kind, std::uint16_t id, DataView params, std::uint16_t matchId) {
   Request *result = nullptr;
   if (!isStarted) {
     result = &channel.reject(Error::NotStarted, cmd);
   } else {
-    result = &channel.send(cmd, kind, id, params);
+    result = &channel.send(cmd, kind, id, params, matchId);
   }
   return *result;
+}
+
+Request &Master::reject(Error error, Cmd cmd) {
+  return channel.reject(error, cmd);
+}
+
+bool Master::sendUnconfirmed(Cmd cmd, std::uint16_t cobId, DataView params) {
+  Bytes frame;
+  bool sent = Frame::command(frame, static_cast<std::uint8_t>(cmd), IdKind::Cob, cobId, params);
+  if (sent) {
+    sent = channel.writeRaw(DataView(frame));
+  }
+  return sent;
 }
 
 Node Master::node(NodeId id) {
@@ -720,7 +726,7 @@ Request &Node::pdoIds(PdoDirection direction, PdoIdList &out) {
 Request &Node::installPdo(const PdoMapping &mapping) {
   Request *result = nullptr;
   if (mapping.entries.size() > kMaxPdoEntries) {
-    result = &master.link().reject(Error::LimitExceeded, Cmd::InstallPdoList);
+    result = &master.reject(Error::LimitExceeded, Cmd::InstallPdoList);
   } else {
     result = &master.installPdoFrame(self, mapping);
   }
@@ -739,7 +745,7 @@ Request &Node::definePdoEntry(CobId cobId, PdoDirection dir, std::uint8_t entry,
   p.push_back(static_cast<std::uint8_t>(dir));
   p.push_back(entry);
   putLe32(p, value);
-  return master.link().send(Cmd::DynamicPdo, IdKind::Node, self.value, DataView(p), cobId.value);
+  return master.send(Cmd::DynamicPdo, IdKind::Node, self.value, DataView(p), cobId.value);
 }
 
 //=========================================================================//
@@ -759,7 +765,7 @@ Request &SdoObject::read(SdoData &out) {
 Request &SdoObject::write(DataView data) {
   Request *result = nullptr;
   if (data.size() > kMaxSdoWrite) {
-    result = &master.link().reject(Error::LimitExceeded, Cmd::SdoWrite);
+    result = &master.reject(Error::LimitExceeded, Cmd::SdoWrite);
   } else {
     Bytes p;
     putLe16(p, obj.index);
@@ -796,8 +802,7 @@ Request &Pdo::write(DataView data, std::uint8_t offset) {
 }
 
 bool Pdo::writeFast(DataView data, std::uint8_t offset) {
-  return master.link().writeRaw(DataView(
-      makeFrame(static_cast<std::uint8_t>(Cmd::PdoWrite), cob.value, DataView(pdoWriteParams(data, offset, 0x01)))));
+  return master.sendUnconfirmed(Cmd::PdoWrite, cob.value, DataView(pdoWriteParams(data, offset, 0x01)));
 }
 
 Request &Pdo::remote(Bytes &out) {
@@ -811,7 +816,7 @@ Request &Pdo::remote(Bytes &out) {
 bool Pdo::remoteFast() {
   Bytes p;
   p.push_back(0x01);
-  return master.link().writeRaw(DataView(makeFrame(static_cast<std::uint8_t>(Cmd::PdoRemote), cob.value, DataView(p))));
+  return master.sendUnconfirmed(Cmd::PdoRemote, cob.value, DataView(p));
 }
 
 Request &Pdo::setTxType(std::uint8_t txType) {
@@ -843,7 +848,7 @@ Request &Pdo::changeId(CobId newId) {
   putLe16(p, cob.value);
   putLe16(p, newId.value);
   // Кадр без id-байта; запись и отмена — по новому COB-ID (класс 0x32 COB-ID-овый).
-  return master.link().send(Cmd::ChangePdoId, IdKind::None, newId.value, DataView(p));
+  return master.send(Cmd::ChangePdoId, IdKind::None, newId.value, DataView(p));
 }
 
 Request &Pdo::info(PdoMapping &out) {
