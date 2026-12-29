@@ -186,6 +186,13 @@ class Link {
   milliseconds nextDueIn();
 
   void setEventSink(EventSink sink, void *ctx);
+
+  // Наблюдатель завершения: вызывается из poll() для каждого запроса,
+  // получившего исход (кроме отказов без слота) — сразу после смены состояния,
+  // пока данные ответа доступны. Нужен слою, который ведёт своё состояние по
+  // ответам (Master — статус узлов). Внутри допустимо читать request.
+  using RequestObserver = void (*)(Request &request, void *ctx);
+  void setRequestObserver(RequestObserver observer, void *ctx);
   void setKeepAliveEnabled(bool enabled);
   bool keepAliveEnabled() const;
 
@@ -244,6 +251,8 @@ class Link {
   FrameReader reader;
   EventSink eventSink = nullptr;
   void *eventCtx = nullptr;
+  RequestObserver observer = nullptr;
+  void *observerCtx = nullptr;
   std::size_t eventsDelivered = 0;
 
   bool keepAliveOn = false;

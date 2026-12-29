@@ -292,6 +292,9 @@ void Link::finish(Request &r, std::uint8_t status, Error error) {
     s.error = error;
     s.state = outcomeOf(error);
     pendingRequests--;
+    if (observer != nullptr) {
+      observer(r, observerCtx);
+    }
   }
 }
 
@@ -305,6 +308,11 @@ void Link::abortAll(Error error) {
 
 std::size_t Link::pendingCount() const {
   return pendingRequests;
+}
+
+void Link::setRequestObserver(RequestObserver obs, void *ctx) {
+  observer = obs;
+  observerCtx = ctx;
 }
 
 void Link::setEventSink(EventSink sink, void *ctx) {

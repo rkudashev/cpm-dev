@@ -21,6 +21,7 @@ namespace cpm {
 namespace {
 
 constexpr std::uint8_t kAddModeManual = 2;
+constexpr std::size_t kEmcyLen = 8;
 
 std::uint16_t toLe16Param(milliseconds ms) {
   return static_cast<std::uint16_t>(ms.count());
@@ -52,6 +53,14 @@ Bytes cobParams(CobId cobId) {
 
 Node::Node(Master &owner, NodeId id) : master(owner), self(id) {
 }
+
+NodeStatus Node::status() const {
+  return master.nodeStatus(self);
+}
+
+bool Node::alive() const {
+  return master.nodeStatus(self).alive;
+}
 Pdo::Pdo(Master &owner, CobId id) : master(owner), cob(id) {
 }
 SdoObject::SdoObject(Master &owner, NodeId node, ObjectIndex idx) : master(owner), nodeId(node), obj(idx) {
@@ -62,6 +71,10 @@ SdoObject::SdoObject(Master &owner, NodeId node, ObjectIndex idx) : master(owner
 //=========================================================================//
 
 Master::Master(Link &link) : channel(link), edsSequence(link) {
+  // Мастер сам получает от канала события и завершённые запросы — статус узлов
+  // обновляется без участия пользователя; приёмник пользователя (если есть) вызывается после обновления.
+  channel.setRequestObserver(&Master::onRequestDoneThunk, this);
+  channel.setEventSink(&Master::onEventThunk, this);
 }
 
 Request Master::send(Cmd cmd, IdKind kind, std::uint16_t id, DataView params, std::uint16_t matchId) {
@@ -128,6 +141,7 @@ void Master::shutdown() {
   channel.abortAll(Error::Cancelled);
   static_cast<void>(channel.writeRaw(DataView(frame)));
   edsSequence.abort();
+  nodes = {};
   startRequest = Request{};
   isStarted = false;
 }
@@ -225,7 +239,77 @@ Request Master::readPdos(PdoRead &io) {
 }
 
 void Master::setEventSink(EventSink sink, void *ctx) {
-  channel.setEventSink(sink, ctx);
+  userEventSink = sink;
+  userEventCtx = ctx;
+}
+
+NodeStatus Master::nodeStatus(NodeId id) const {
+  NodeStatus result;
+  if (id.valid() && id.value >= 1) {
+    result = nodes[id.value];
+  }
+  return result;
+}
+
+void Master::onEventThunk(const Event &e, void *ctx) {
+  static_cast<Master *>(ctx)->onEvent(e);
+}
+
+void Master::onRequestDoneThunk(Request &r, void *ctx) {
+  static_cast<Master *>(ctx)->onRequestDone(r);
+}
+
+void Master::onEvent(const Event &e) {
+  if (e.node.value >= 1 && e.node.value <= 127) {
+    NodeStatus &st = nodes[e.node.value];
+    switch (e.kind) {
+      case EventKind::BootUp:
+        st.known = true;
+        st.alive = true;
+        st.bootCount++;
+        break;
+      case EventKind::NmtError:
+        st.alive = false;
+        st.nmt = NmtState::Unknown;
+        break;
+      case EventKind::Emcy:
+        st.known = true;
+        st.emcySeen = true;
+        st.emcy.node = e.node;
+        for (std::size_t i = 0; i < kEmcyLen && i < e.data.size(); i++) {
+          st.emcy.data[i] = e.data[i];
+        }
+        break;
+      default:
+        break;  // slave-режим мастера — не о подчинённом узле
+    }
+  }
+  if (userEventSink != nullptr) {
+    userEventSink(e, userEventCtx);
+  }
+}
+
+void Master::onRequestDone(Request &r) {
+  if (r.slot != nullptr && r.ok() && r.slot->idKind == IdKind::Node && r.slot->id >= 1 && r.slot->id <= 127) {
+    NodeStatus &st = nodes[r.slot->id];
+    const Cmd cmd = r.slot->cmd;
+    if (cmd == Cmd::RemoveNode || cmd == Cmd::RemoveAndResetNode) {
+      st = NodeStatus{};
+    } else {
+      st.known = true;  // узел ответил — на связи
+      st.alive = true;
+      NmtState nmt = NmtState::Unknown;
+      EmcyEvent emcy;
+      if (cmd == Cmd::NmtGetState && r.get(nmt)) {
+        st.nmt = nmt;
+      } else if (cmd == Cmd::ReadLastEmcy && r.get(emcy)) {
+        st.emcySeen = true;
+        st.emcy = emcy;
+      } else {
+        // прочие ответы узла говорят лишь о том, что он на связи
+      }
+    }
+  }
 }
 
 std::size_t Master::poll() {

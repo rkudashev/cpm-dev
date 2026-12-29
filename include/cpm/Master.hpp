@@ -29,6 +29,8 @@
 #include "cpm/SdoObject.hpp"
 #include "cpm/Types.hpp"
 
+#include <array>
+
 namespace cpm {
 
 class Master {
@@ -109,8 +111,13 @@ class Master {
   Request readPdos(PdoRead &io);
 
   // Приёмник асинхронных событий (BootUp, EMCY, NMT-error, ...). Вызывается
-  // из poll(); ctx передаётся в приёмник как есть.
+  // из poll(); ctx передаётся в приёмник как есть. События и завершённые
+  // запросы мастер обрабатывает сам — результат в nodeStatus().
   void setEventSink(EventSink sink, void *ctx);
+
+  // Что мастер знает об узле (см. NodeStatus). Сбрасывается shutdown() и
+  // успешным removeNode()/removeAndResetNode().
+  NodeStatus nodeStatus(NodeId id) const;
 
   // Один шаг обмена. Возвращает число доставленных событий.
   std::size_t poll();
@@ -136,7 +143,15 @@ class Master {
   Request installPdoFrame(NodeId node, const PdoMapping &m);
 
  private:
+  static void onEventThunk(const Event &e, void *ctx);
+  static void onRequestDoneThunk(Request &r, void *ctx);
+  void onEvent(const Event &e);
+  void onRequestDone(Request &r);
+
   Link &channel;
+  std::array<NodeStatus, 128> nodes{};  // [1..127]; [0] не используется
+  EventSink userEventSink = nullptr;
+  void *userEventCtx = nullptr;
   bool isStarted = false;
   NodeId selfId{0};
   Error lastError = Error::None;

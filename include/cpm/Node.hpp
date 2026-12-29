@@ -19,6 +19,18 @@ namespace cpm {
 
 class Master;
 
+// Что мастер знает об узле — из событий устройства (BootUp, EMCY, NMT-error)
+// и из своих же завершённых запросов к нему. Обновляется в poll(); сбрасывается
+// shutdown() и успешным RemoveNode.
+struct NodeStatus {
+  bool known = false;  // узел проявлялся: boot-up или успешный ответ на запрос
+  bool alive = false;  // на связи: отвечал или посылал boot-up и не было NMT-error
+  NmtState nmt = NmtState::Unknown;
+  bool emcySeen = false;
+  EmcyEvent emcy;               // последнее аварийное сообщение (если emcySeen)
+  std::uint32_t bootCount = 0;  // сколько раз поднимался за сеанс
+};
+
 class Node {
  public:
   Node(Master &master, NodeId id);
@@ -26,6 +38,10 @@ class Node {
   NodeId id() const {
     return self;
   }
+
+  // --- состояние (ведётся мастером, обновляется в Master::poll()) ---
+  NodeStatus status() const;
+  bool alive() const;
 
   // --- NMT ---
   Request nmt(NmtCommand command);  // класс 0x0E

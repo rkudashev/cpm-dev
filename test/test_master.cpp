@@ -385,6 +385,67 @@ void masterEventsReachSink(TestContext &t) {
 
 // --- NMT -------------------------------------------------------------------
 
+// События устройства обновляют статус узла; пользовательский приёмник работает.
+void nodeStatusFromEvents(TestContext &t) {
+  Rig g;
+  g.start();
+  EventLog log;
+  g.master.setEventSink(&collectEvent, &log);
+  cpm::Node n = g.master.node(NodeId{7});
+  check(t, !n.status().known, "до событий узел не известен");
+
+  g.port.feed(DataView(frameOf(DataView(bytes({0x40, 0x00, 0x00, 0x40, 0x07})))));
+  g.master.poll();
+  check(t, n.status().known, "boot-up: узел известен");
+  check(t, n.alive(), "boot-up: на связи");
+  checkEq<std::uint32_t>(t, n.status().bootCount, 1, "boot-up: счётчик 1");
+
+  g.port.feed(DataView(frameOf(DataView(bytes({0x40, 0x00, 0x00, 0x20, 0x07, 0x11, 0x22, 3, 4, 5, 6, 7, 8})))));
+  g.master.poll();
+  check(t, n.status().emcySeen, "EMCY: запомнено");
+  check(t, n.status().emcy.node.value == 7 && n.status().emcy.data[0] == 0x11 && n.status().emcy.data[1] == 0x22,
+        "EMCY: узел и данные");
+  checkEq<std::uint32_t>(t, n.status().bootCount, 1, "EMCY не меняет счётчик boot-up");
+
+  g.port.feed(DataView(frameOf(DataView(bytes({0x40, 0x00, 0x00, 0x10, 0x07, 0x02})))));
+  g.master.poll();
+  check(t, !n.alive(), "NMT-error: связи нет");
+  check(t, n.status().known, "NMT-error: узел по-прежнему известен");
+  checkEq<int>(t, static_cast<int>(n.status().nmt), static_cast<int>(NmtState::Unknown), "NMT-error: состояние неизвестно");
+  checkEq<std::size_t>(t, log.events.size(), 3, "пользовательский приёмник получил все три события");
+
+  g.master.shutdown();
+  check(t, !n.status().known && !n.status().emcySeen && n.status().bootCount == 0, "shutdown: статус сброшен");
+}
+
+// Успешные запросы к узлу говорят о том, что он на связи; NMT-состояние и EMCY
+// запоминаются; RemoveNode сбрасывает статус.
+void nodeStatusFromRequests(TestContext &t) {
+  Rig g;
+  g.start();
+  cpm::Node n = g.master.node(NodeId{7});
+  Bytes nmt = bytes({0x0F, 0x07, 0x00, 5});
+  g.dev.on(0x0F, &replyBytes, &nmt);
+  g.settle(n.nmtState());
+  check(t, n.status().known, "ответ на NMT GetState: узел известен");
+  check(t, n.alive(), "ответ на NMT GetState: на связи");
+  checkEq<int>(t, static_cast<int>(n.status().nmt), static_cast<int>(NmtState::Operational), "NMT-состояние запомнено");
+
+  Bytes emcy = bytes({0x1B, 0x07, 0x00, 0x01, 9, 8, 7, 6, 5, 4, 3, 2});
+  g.dev.on(0x1B, &replyBytes, &emcy);
+  g.settle(n.lastEmcy());
+  check(t, n.status().emcySeen && n.status().emcy.data[0] == 9, "EMCY из запроса запомнен");
+
+  g.settle(g.master.removeNode(NodeId{7}));
+  check(t, !n.status().known && !n.status().emcySeen, "RemoveNode: статус сброшен");
+
+  // Событие другого узла не трогает этот
+  g.port.feed(DataView(frameOf(DataView(bytes({0x40, 0x00, 0x00, 0x40, 0x09})))));
+  g.master.poll();
+  check(t, !n.status().known, "boot-up узла 9 не меняет статус узла 7");
+  check(t, g.master.node(NodeId{9}).status().known, "boot-up узла 9 отмечен у него");
+}
+
 void nodeNmtFramesAndState(TestContext &t) {
   Rig g;
   g.start();
@@ -794,6 +855,8 @@ const TestCase kCases[] = {
     {"master_read_pdos_decodes", &masterReadPdosDecodes},
     {"master_events_reach_sink", &masterEventsReachSink},
     {"node_nmt_frames_and_state", &nodeNmtFramesAndState},
+    {"node_status_from_events", &nodeStatusFromEvents},
+    {"node_status_from_requests", &nodeStatusFromRequests},
     {"node_heartbeat_and_guarding_frames", &nodeHeartbeatAndGuardingFrames},
     {"sdo_write_frame_and_limit", &sdoWriteFrameAndLimit},
     {"sdo_abort_frame", &sdoAbortFrame},
