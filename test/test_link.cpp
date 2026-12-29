@@ -4,6 +4,7 @@
 // Формы кадров сверяются с записями трафика оригинальной DLL
 // (I7565CPM_reconstructed/test/test_runs/*/log.dev.log).
 
+#include "cpm/Decode.hpp"
 #include "cpm/Link.hpp"
 
 #include "FakePort.hpp"
@@ -524,6 +525,65 @@ void linkNextDueIn(TestContext &t) {
   late.release();
 }
 
+// --- Request::get -----------------------------------------------------------
+
+void linkGetParsesAndRejectsBadResults(TestContext &t) {
+  Rig g;
+  // положительный разбор: кадр данных NmtGetState {0x0F, node, x, state}
+  Request &r = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
+  g.port.feed(DataView(dataFrame(0x0F, 7, DataView(bytes({0x05})))));
+  g.link.poll();
+  cpm::NmtState state = cpm::NmtState::Unknown;
+  check(t, r.ok() && r.get(state), "состояние разобрано");
+  checkEq<int>(t, static_cast<int>(state), static_cast<int>(cpm::NmtState::Operational), "Operational");
+  r.release();
+
+  // тело пустое — false, out не тронут
+  Request &empty = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
+  g.port.feed(DataView(dataFrame(0x0F, 7, DataView())));
+  g.link.poll();
+  state = cpm::NmtState::Operational;
+  check(t, empty.ready(), "готов");
+  check(t, !empty.get(state), "пустое тело — false");
+  checkEq<int>(t, static_cast<int>(state), static_cast<int>(cpm::NmtState::Operational), "out не меняется");
+  empty.release();
+
+  // таймаут — false
+  Request &timedOut = g.link.send(Cmd::GetSyncId, IdKind::Node, 7);
+  g.clock.ms = 2000;
+  g.link.poll();
+  cpm::CobId cobId{0x123};
+  check(t, timedOut.ready(), "таймаут: готов");
+  check(t, !timedOut.get(cobId), "таймаут — false");
+  checkEq<int>(t, cobId.value, 0x123, "out не меняется");
+  timedOut.release();
+
+  // статус устройства != 0 — false
+  Request &failed = g.link.send(Cmd::GetSyncId, IdKind::Node, 7);
+  g.port.feed(DataView(statusFrame(0x19, 7, 0x11)));
+  g.link.poll();
+  check(t, failed.ready() && !failed.get(cobId), "статус 0x11 — false");
+  failed.release();
+
+  // неотправленный запрос — false
+  g.port.openFlag = false;
+  Request &closed = g.link.send(Cmd::GetSyncId, IdKind::Node, 7);
+  check(t, closed.ready() && !closed.get(cobId), "PortClosed — false");
+  g.port.openFlag = true;
+
+  // описание PDO: cobId берётся из id запроса
+  // заголовок {0x37, cob lo, cob hi, x}, затем PDONo=0x0100, Tx, TxType=0xFE, timer=100, 1 запись 0x60100208
+  Bytes info = bytes({0x37, 0x01, 0x80, 0x00, 0x00, 0x01, 0x01, 0xFE, 0x64, 0x00, 0x01, 0x08, 0x02, 0x10, 0x60});
+  g.port.feed(DataView(frameOf(DataView(info))));
+  Request &desc = g.link.send(Cmd::GetPdoMapInfo, IdKind::Cob, 0x8001);
+  g.link.poll();
+  cpm::PdoMapping mapping;
+  check(t, desc.get(mapping), "описание PDO разобрано");
+  checkEq<int>(t, mapping.cobId.value, 0x8001, "cobId — id запроса");
+  checkEq<std::size_t>(t, mapping.entries.size(), 1, "одна запись mapping");
+  check(t, mapping.entries.size() == 1 && mapping.entries[0] == 0x60100208u, "запись 0x60100208");
+}
+
 // --- пул, отказы, отмена ---------------------------------------------------
 
 void linkPoolExhaustionAndRelease(TestContext &t) {
@@ -671,6 +731,7 @@ const TestCase kCases[] = {
     {"link_events_combined_mask_and_garbage_between_frames", &linkEventsCombinedMaskAndGarbageBetweenFrames},
     {"link_keep_alive_period", &linkKeepAlivePeriod},
     {"link_next_due_in", &linkNextDueIn},
+    {"link_get_parses_and_rejects_bad_results", &linkGetParsesAndRejectsBadResults},
     {"link_pool_exhaustion_and_release", &linkPoolExhaustionAndRelease},
     {"link_port_closed_and_send_failure", &linkPortClosedAndSendFailure},
     {"link_param_limit", &linkParamLimit},

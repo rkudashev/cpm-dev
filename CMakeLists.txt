@@ -20,6 +20,7 @@ set(CPM_SOURCES
     src/Frame.cpp
     src/FrameReader.cpp
     src/Link.cpp
+    src/Decode.cpp
     src/Eds.cpp
     src/Master.cpp
     ${PLATFORM_DIR}/ComPort.cpp

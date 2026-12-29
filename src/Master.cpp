@@ -2,9 +2,8 @@
 // ФАСАД (реализация): Master, Node, Pdo, SdoObject                         //
 //=========================================================================//
 // Почти каждый метод — собрать параметры по таблице команд (protocol.md §4)
-// и вернуть Link::send(). Декодирование ответов — именованные функции-
-// завершения (Completion): выходной параметр, переданный как ctx, заполняется,
-// когда запрос завершился успешно.
+// и вернуть Master::send(). Результат читается у готового запроса:
+// Request::get(out) (cpm/Decode.hpp).
 //
 // configureFromEds — небольшой автомат EdsJob: шаг = одна команда; переход к
 // следующему — в poll(), когда подзапрос готов. Поток и «липкий» статус
@@ -15,6 +14,7 @@
 #include <array>
 
 #include "cpm/ByteOrder.hpp"
+#include "cpm/Decode.hpp"
 #include "cpm/Eds.hpp"
 #include "cpm/Error.hpp"
 #include "cpm/Frame.hpp"
@@ -29,139 +29,59 @@ constexpr std::uint32_t kEdsMaxCobId = 0x7FF;
 constexpr std::uint32_t kEdsMaxMapping = 8;
 constexpr std::size_t kNameMax = 64;
 constexpr std::uint8_t kDefaultTxType = 0xFF;
-constexpr std::size_t kEmcyDataLen = 8;
-constexpr std::size_t kNodeMaskBytes = 16;
 
 constexpr std::array<char, 16> kHexDigits{{'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'}};
-
-using NodeList = FixedArray<NodeId, kMaxNodeIds>;
-using PdoIdList = FixedArray<CobId, kMaxPdoIds>;
 
 std::uint16_t toLe16Param(milliseconds ms) {
   return static_cast<std::uint16_t>(ms.count());
 }
 
-// "--- функция завершения: вызывается из poll() при готовности запроса -----"
+// "--- функции завершения: вызываются из poll() при готовности запроса -------"
+// Каждая — обёртка над Request::get (cpm/Decode.hpp): выходной параметр
+// передан как ctx и заполняется, когда запрос завершился успешно.
 
 void onNodeMask(Request &r, void *ctx) {
-  // Битовая маска узлов (16 байт): бит i байта b = узел b*8+i+1.
-  const DataView d = r.data();
-  if (r.ok() && d.size() >= kNodeMaskBytes) {
-    NodeList &out = *static_cast<NodeList *>(ctx);
-    out.clear();
-    for (std::size_t b = 0; b < kNodeMaskBytes; b++) {
-      for (std::size_t i = 0; i < 8; i++) {
-        if ((d[b] & (1u << i)) != 0) {
-          out.push_back(NodeId{static_cast<std::uint8_t>(b * 8 + i + 1)});
-        }
-      }
-    }
-  }
+  static_cast<void>(r.get(*static_cast<NodeList *>(ctx)));
 }
 
 void onFirmwareVersion(Request &r, void *ctx) {
-  if (r.ok() && r.data().size() >= 2) {
-    *static_cast<std::uint16_t *>(ctx) = getLe16(r.data(), 0);
-  }
+  static_cast<void>(r.get(*static_cast<std::uint16_t *>(ctx)));
 }
 
 void onByte(Request &r, void *ctx) {
-  if (r.ok() && !r.data().empty()) {
-    *static_cast<std::uint8_t *>(ctx) = r.data()[0];
-  }
+  static_cast<void>(r.get(*static_cast<std::uint8_t *>(ctx)));
 }
 
 void onPdoRead(Request &r, void *ctx) {
-  // Ответ: [n][IsNew[n]][DLen[n]][данные...] — n = запрошенное число.
-  PdoRead &io = *static_cast<PdoRead *>(ctx);
-  const DataView d = r.data();
-  const std::size_t n = io.cobIds.size();
-  if (r.ok() && d.size() >= 1 + 2 * n) {
-    io.results.clear();
-    std::size_t off = 1 + 2 * n;
-    bool complete = true;
-    for (std::size_t i = 0; i < n && complete; i++) {
-      const std::size_t len = d[1 + n + i];
-      if (len > kPdoDataMax || off + len > d.size()) {
-        complete = false;  // LEN кадра не согласован с телом
-      } else {
-        PdoData e;
-        e.cobId = io.cobIds[i];
-        e.isNew = d[1 + i];
-        for (std::size_t j = 0; j < len; j++) {
-          e.data.push_back(d[off + j]);
-        }
-        off += len;
-        io.results.push_back(e);
-      }
-    }
-  }
+  static_cast<void>(r.get(*static_cast<PdoRead *>(ctx)));
 }
 
 void onNmtState(Request &r, void *ctx) {
-  if (r.ok() && !r.data().empty()) {
-    *static_cast<NmtState *>(ctx) = static_cast<NmtState>(r.data()[0]);
-  }
+  static_cast<void>(r.get(*static_cast<NmtState *>(ctx)));
 }
 
 void onCobId(Request &r, void *ctx) {
-  if (r.ok() && r.data().size() >= 2) {
-    *static_cast<CobId *>(ctx) = CobId{getLe16(r.data(), 0)};
-  }
+  static_cast<void>(r.get(*static_cast<CobId *>(ctx)));
 }
 
 void onLastEmcy(Request &r, void *ctx) {
-  // Link уже снял флаг IsNew: data() — 8 байт EMCY; node заполнен при вызове.
-  if (r.ok()) {
-    EmcyEvent &out = *static_cast<EmcyEvent *>(ctx);
-    const std::size_t n = r.data().size() < kEmcyDataLen ? r.data().size() : kEmcyDataLen;
-    for (std::size_t i = 0; i < n; i++) {
-      out.data[i] = r.data()[i];
-    }
-  }
+  static_cast<void>(r.get(*static_cast<EmcyEvent *>(ctx)));
 }
 
 void onPdoIds(Request &r, void *ctx) {
-  const DataView d = r.data();
-  if (r.ok()) {
-    PdoIdList &out = *static_cast<PdoIdList *>(ctx);
-    out.clear();
-    const std::size_t count = d.size() / 2;
-    for (std::size_t i = 0; i < count; i++) {
-      out.push_back(CobId{getLe16(d, i * 2)});
-    }
-  }
+  static_cast<void>(r.get(*static_cast<PdoIdList *>(ctx)));
 }
 
 void onBytes(Request &r, void *ctx) {
-  if (r.ok()) {
-    static_cast<void>(assignView(*static_cast<Bytes *>(ctx), r.data()));
-  }
+  static_cast<void>(r.get(*static_cast<Bytes *>(ctx)));
 }
 
 void onSdoRead(Request &r, void *ctx) {
-  if (r.ok()) {
-    static_cast<void>(assignView(*static_cast<SdoData *>(ctx), r.data()));
-  }
+  static_cast<void>(r.get(*static_cast<SdoData *>(ctx)));
 }
 
 void onPdoInfo(Request &r, void *ctx) {
-  // Ответ: [LE16(PDONo)][RxTx][TxType][LE16(EventTimer)][EntryCnt][map × LE32]
-  const DataView d = r.data();
-  if (r.ok() && d.size() >= 7) {
-    PdoMapping &out = *static_cast<PdoMapping *>(ctx);
-    out.entries.clear();
-    out.number = getLe16(d, 0);
-    out.direction = static_cast<PdoDirection>(d[2]);
-    out.txType = d[3];
-    out.eventTimer = getLe16(d, 4);
-    const std::size_t cnt = d[6];
-    if (cnt <= kMaxPdoEntries && d.size() >= 7 + cnt * 4) {
-      for (std::size_t i = 0; i < cnt; i++) {
-        out.entries.push_back(getLe32(d, 7 + i * 4));
-      }
-    }
-  }
+  static_cast<void>(r.get(*static_cast<PdoMapping *>(ctx)));
 }
 
 // "--- EDS: доступ по строковым литералам и имена секций ---------------------"

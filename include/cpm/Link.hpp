@@ -113,6 +113,12 @@ class Link {
     // При SDO-abort здесь 4 байта кода abort.
     DataView data() const;
 
+    // Результат готового запроса (определение — в cpm/Decode.hpp): false —
+    // запрос не ok() либо ответ короткий или неверный, out тогда не меняется.
+    // Допустимо вызывать после ready().
+    template <typename T>
+    bool get(T &out) const;
+
     void setCompletion(Completion fn, void *ctx);
 
     // Отменить: послать кадр отмены (если у класса он есть) и завершить с

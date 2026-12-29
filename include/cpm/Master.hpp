@@ -18,6 +18,7 @@
 
 #include "cpm/Buffer.hpp"
 #include "cpm/Config.hpp"
+#include "cpm/Decode.hpp"
 #include "cpm/Event.hpp"
 #include "cpm/Link.hpp"
 #include "cpm/Node.hpp"
