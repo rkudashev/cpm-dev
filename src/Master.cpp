@@ -36,54 +36,6 @@ std::uint16_t toLe16Param(milliseconds ms) {
   return static_cast<std::uint16_t>(ms.count());
 }
 
-// "--- функции завершения: вызываются из poll() при готовности запроса -------"
-// Каждая — обёртка над Request::get (cpm/Decode.hpp): выходной параметр
-// передан как ctx и заполняется, когда запрос завершился успешно.
-
-void onNodeMask(Request &r, void *ctx) {
-  static_cast<void>(r.get(*static_cast<NodeList *>(ctx)));
-}
-
-void onFirmwareVersion(Request &r, void *ctx) {
-  static_cast<void>(r.get(*static_cast<std::uint16_t *>(ctx)));
-}
-
-void onByte(Request &r, void *ctx) {
-  static_cast<void>(r.get(*static_cast<std::uint8_t *>(ctx)));
-}
-
-void onPdoRead(Request &r, void *ctx) {
-  static_cast<void>(r.get(*static_cast<PdoRead *>(ctx)));
-}
-
-void onNmtState(Request &r, void *ctx) {
-  static_cast<void>(r.get(*static_cast<NmtState *>(ctx)));
-}
-
-void onCobId(Request &r, void *ctx) {
-  static_cast<void>(r.get(*static_cast<CobId *>(ctx)));
-}
-
-void onLastEmcy(Request &r, void *ctx) {
-  static_cast<void>(r.get(*static_cast<EmcyEvent *>(ctx)));
-}
-
-void onPdoIds(Request &r, void *ctx) {
-  static_cast<void>(r.get(*static_cast<PdoIdList *>(ctx)));
-}
-
-void onBytes(Request &r, void *ctx) {
-  static_cast<void>(r.get(*static_cast<Bytes *>(ctx)));
-}
-
-void onSdoRead(Request &r, void *ctx) {
-  static_cast<void>(r.get(*static_cast<SdoData *>(ctx)));
-}
-
-void onPdoInfo(Request &r, void *ctx) {
-  static_cast<void>(r.get(*static_cast<PdoMapping *>(ctx)));
-}
-
 // "--- EDS: доступ по строковым литералам и имена секций ---------------------"
 
 bool edsValue(const EdsFile &eds, const char *section, const char *key, TextView &out) {
@@ -245,24 +197,21 @@ Request &Master::removeAndResetNode(NodeId id) {
   return send(Cmd::RemoveAndResetNode, IdKind::Node, id.value);
 }
 
-Request &Master::scan(NodeList &out) {
+Request &Master::scan() {
   Bytes p;  // весь диапазон 1..127
   p.push_back(0);
   p.push_back(0);
   Request &r = send(Cmd::ScanNode, IdKind::None, 0, DataView(p));
-  r.setCompletion(&onNodeMask, &out);
   return r;
 }
 
-Request &Master::nodeList(NodeList &out) {
+Request &Master::nodeList() {
   Request &r = send(Cmd::GetNodeList, IdKind::None, 0);
-  r.setCompletion(&onNodeMask, &out);
   return r;
 }
 
-Request &Master::firmwareVersion(std::uint16_t &out) {
+Request &Master::firmwareVersion() {
   Request &r = send(Cmd::GetFirmwareVersion, IdKind::None, 0);
-  r.setCompletion(&onFirmwareVersion, &out);
   return r;
 }
 
@@ -272,15 +221,13 @@ Request &Master::setListenOnly(bool enable) {
   return send(Cmd::SetMasterMode, IdKind::None, 0, DataView(p));
 }
 
-Request &Master::masterMode(std::uint8_t &out) {
+Request &Master::masterMode() {
   Request &r = send(Cmd::GetMasterMode, IdKind::None, 0);
-  r.setCompletion(&onByte, &out);
   return r;
 }
 
-Request &Master::canStatus(std::uint8_t &out) {
+Request &Master::canStatus() {
   Request &r = send(Cmd::GetCanStatus, IdKind::Node, 0);
-  r.setCompletion(&onByte, &out);
   return r;
 }
 
@@ -322,7 +269,6 @@ Request &Master::readPdos(PdoRead &io) {
     }
     io.results.clear();
     result = &send(Cmd::GetMultiPdoData, IdKind::None, 0, DataView(p));
-    result->setCompletion(&onPdoRead, &io);
   }
   return *result;
 }
@@ -570,9 +516,8 @@ Request &Node::nmt(NmtCommand command) {
   return master.send(Cmd::NmtChangeState, IdKind::Node, self.value, DataView(p));
 }
 
-Request &Node::nmtState(NmtState &out) {
+Request &Node::nmtState() {
   Request &r = master.send(Cmd::NmtGetState, IdKind::Node, self.value);
-  r.setCompletion(&onNmtState, &out);
   return r;
 }
 
@@ -609,9 +554,8 @@ Request &Node::setSyncId(CobId cobId) {
   return master.send(Cmd::ChangeSyncId, IdKind::Node, self.value, DataView(cobParams(cobId)));
 }
 
-Request &Node::syncId(CobId &out) {
+Request &Node::syncId() {
   Request &r = master.send(Cmd::GetSyncId, IdKind::Node, self.value);
-  r.setCompletion(&onCobId, &out);
   return r;
 }
 
@@ -623,23 +567,19 @@ Request &Node::setEmcyId(CobId cobId) {
   return master.send(Cmd::ChangeEmcyId, IdKind::Node, self.value, DataView(cobParams(cobId)));
 }
 
-Request &Node::emcyId(CobId &out) {
+Request &Node::emcyId() {
   Request &r = master.send(Cmd::GetEmcyId, IdKind::Node, self.value);
-  r.setCompletion(&onCobId, &out);
   return r;
 }
 
-Request &Node::lastEmcy(EmcyEvent &out) {
-  out.node = self;
+Request &Node::lastEmcy() {
   Request &r = master.send(Cmd::ReadLastEmcy, IdKind::Node, self.value);
-  r.setCompletion(&onLastEmcy, &out);
   return r;
 }
 
-Request &Node::pdoIds(PdoDirection direction, PdoIdList &out) {
+Request &Node::pdoIds(PdoDirection direction) {
   const Cmd cmd = direction == PdoDirection::Rx ? Cmd::GetRxPdoId : Cmd::GetTxPdoId;
   Request &r = master.send(cmd, IdKind::Node, self.value);
-  r.setCompletion(&onPdoIds, &out);
   return r;
 }
 
@@ -672,13 +612,12 @@ Request &Node::definePdoEntry(CobId cobId, PdoDirection dir, std::uint8_t entry,
 // SdoObject                                                               //
 //=========================================================================//
 
-Request &SdoObject::read(SdoData &out) {
+Request &SdoObject::read() {
   Bytes p;
   putLe16(p, obj.index);
   p.push_back(obj.sub);
   // Link уже отрезал заголовок [flag][idx][sub]; abort -> Error::Aborted.
   Request &r = master.send(Cmd::SdoRead, IdKind::Node, nodeId.value, DataView(p));
-  r.setCompletion(&onSdoRead, &out);
   return r;
 }
 
@@ -711,9 +650,8 @@ Request &SdoObject::abort(std::uint32_t code) {
 // Pdo                                                                      //
 //=========================================================================//
 
-Request &Pdo::readLast(Bytes &out) {
+Request &Pdo::readLast() {
   Request &r = master.send(Cmd::GetPdoLastData, IdKind::Cob, cob.value);
-  r.setCompletion(&onBytes, &out);
   return r;
 }
 
@@ -725,11 +663,10 @@ bool Pdo::writeFast(DataView data, std::uint8_t offset) {
   return master.sendUnconfirmed(Cmd::PdoWrite, cob.value, DataView(pdoWriteParams(data, offset, 0x01)));
 }
 
-Request &Pdo::remote(Bytes &out) {
+Request &Pdo::remote() {
   Bytes p;
   p.push_back(0x00);
   Request &r = master.send(Cmd::PdoRemote, IdKind::Cob, cob.value, DataView(p));
-  r.setCompletion(&onBytes, &out);
   return r;
 }
 
@@ -771,10 +708,8 @@ Request &Pdo::changeId(CobId newId) {
   return master.send(Cmd::ChangePdoId, IdKind::None, newId.value, DataView(p));
 }
 
-Request &Pdo::info(PdoMapping &out) {
-  out.cobId = cob;
+Request &Pdo::info() {
   Request &r = master.send(Cmd::GetPdoMapInfo, IdKind::Cob, cob.value);
-  r.setCompletion(&onPdoInfo, &out);
   return r;
 }
 

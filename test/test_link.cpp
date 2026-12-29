@@ -644,27 +644,25 @@ void linkUserCancel(TestContext &t) {
   checkEq<std::size_t>(t, g.dev.cancels.size(), 2, "отмена пользователем — ещё один кадр");
 }
 
-struct CompletionProbe {
-  int calls = 0;
+struct SendProbe {
   Link *link = nullptr;
   Request *second = nullptr;
 };
 
-void onDoneResend(Request &, void *ctx) {
-  CompletionProbe &p = *static_cast<CompletionProbe *>(ctx);
-  p.calls++;
-  p.second = &p.link->send(Cmd::NmtGetState, IdKind::Node, 8);  // новый запрос из колбэка
+void onEventSend(const cpm::Event &, void *ctx) {
+  SendProbe &p = *static_cast<SendProbe *>(ctx);
+  p.second = &p.link->send(Cmd::NmtGetState, IdKind::Node, 8);  // новый запрос из приёмника событий
 }
 
-void linkCompletionCalledOnceAndMaySend(TestContext &t) {
+void linkEventSinkMaySend(TestContext &t) {
   Rig g;
-  CompletionProbe p;
+  SendProbe p;
   p.link = &g.link;
-  Request &r = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
-  r.setCompletion(&onDoneResend, &p);
+  g.link.setEventSink(&onEventSend, &p);
+  g.port.feed(DataView(frameOf(DataView(bytes({0x40, 0x00, 0x00, 0x40, 0x07})))));  // BootUp узла 7
+  g.link.poll();
+  check(t, p.second != nullptr, "из приёмника событий отправлен запрос");
   g.spin(3);
-  checkEq<int>(t, p.calls, 1, "колбэк вызван один раз");
-  check(t, p.second != nullptr, "из колбэка отправлен запрос");
   check(t, p.second != nullptr && p.second->ready() && p.second->ok(), "второй запрос завершён");
   if (p.second != nullptr) {
     p.second->release();
@@ -736,7 +734,7 @@ const TestCase kCases[] = {
     {"link_port_closed_and_send_failure", &linkPortClosedAndSendFailure},
     {"link_param_limit", &linkParamLimit},
     {"link_user_cancel", &linkUserCancel},
-    {"link_completion_called_once_and_may_send", &linkCompletionCalledOnceAndMaySend},
+    {"link_event_sink_may_send", &linkEventSinkMaySend},
     {"link_manual_request_begin_complete", &linkManualRequestBeginComplete},
     {"link_fragmented_input", &linkFragmentedInput},
 };

@@ -36,8 +36,7 @@ class SdoObject {
     return nodeId;
   }
 
-  // out заполняется при успешном завершении запроса; должен жить до готовности.
-  Request &read(SdoData &out);
+  Request &read();  // результат — request.get(SdoData &)
   Request &write(DataView data);
   Request &abort(std::uint32_t code);
 

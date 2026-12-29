@@ -13,8 +13,10 @@
 //   Request &r = m.addNode(NodeId{5});
 //   while (!r.ready()) m.poll();
 //
-// Исходные параметры (out) заполняются в момент готовности запроса и должны
-// жить до неё.
+// Результат читается у готового запроса: request.get(out) (cpm/Decode.hpp) —
+// тип out задаёт разбор: NodeList для scan(), uint16_t для firmwareVersion(),
+// NmtState для Node::nmtState() и т.д. Выходной параметр нужен только в момент
+// чтения.
 
 #include "cpm/Buffer.hpp"
 #include "cpm/Config.hpp"
@@ -71,9 +73,10 @@ class Master {
   Request &removeAndResetNode(NodeId id);  // класс 0x29
 
   // Сканировать шину (класс 0x08): узлы, физически присутствующие на шине.
-  Request &scan(FixedArray<NodeId, kMaxNodeIds> &out);
-  // Узлы, добавленные в мастер (класс 0x09).
-  Request &nodeList(FixedArray<NodeId, kMaxNodeIds> &out);
+  // Результат — request.get(NodeList &).
+  Request &scan();
+  // Узлы, добавленные в мастер (класс 0x09). Результат — request.get(NodeList &).
+  Request &nodeList();
 
   // Настройка узла по EDS: AddNode -> NMT Start -> SYNC/EMCY COB-ID ->
   // RPDO [1400+i] -> TPDO [1800+i] -> InstallPdoList для каждого.
@@ -85,10 +88,10 @@ class Master {
                             milliseconds responseTimeout = milliseconds{300});
 
   // --- мастер ---
-  Request &firmwareVersion(std::uint16_t &out);  // класс 0x05
-  Request &setListenOnly(bool enable);           // класс 0x06
-  Request &masterMode(std::uint8_t &out);        // класс 0x07
-  Request &canStatus(std::uint8_t &out);         // класс 0x27
+  Request &firmwareVersion();           // класс 0x05; результат — request.get(uint16_t &)
+  Request &setListenOnly(bool enable);  // класс 0x06
+  Request &masterMode();                // класс 0x07; результат — request.get(uint8_t &)
+  Request &canStatus();                 // класс 0x27; результат — request.get(uint8_t &)
 
   // --- SYNC ---
   // period = 0 — однократно (times = 0 — бесконечно); до 5 разных SYNC.
@@ -99,6 +102,7 @@ class Master {
   // (класс 0x23). 1..kMaxPdosPerPolling COB-ID.
   Request &setPdoRemotePolling(const FixedArray<CobId, kMaxPdosPerPolling> &cobIds, milliseconds period);
   // Последние данные нескольких PDO одним запросом (класс 0x24). 1..kMaxPdosPerRead.
+  // cobIds заполняет вызывающий до вызова; результаты — request.get(io).
   Request &readPdos(PdoRead &io);
 
   // Приёмник асинхронных событий (BootUp, EMCY, NMT-error, ...). Вызывается

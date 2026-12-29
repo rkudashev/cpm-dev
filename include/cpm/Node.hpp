@@ -29,7 +29,7 @@ class Node {
 
   // --- NMT ---
   Request &nmt(NmtCommand command);  // класс 0x0E
-  Request &nmtState(NmtState &out);  // класс 0x0F
+  Request &nmtState();               // класс 0x0F; результат — request.get(NmtState &)
   // Heartbeat: период узла (объект 0x1017) и таймаут мастера. По таймауту
   // приходит событие NmtError с mode = 2.
   Request &startHeartbeat(milliseconds produceTime, milliseconds consumeTime);  // класс 0x0D
@@ -47,18 +47,19 @@ class Node {
   // --- SYNC / EMCY: «виртуальные» (список мастера) и «реальные» (объект узла) ---
   Request &listSyncId(CobId cobId);  // класс 0x1E
   Request &setSyncId(CobId cobId);   // класс 0x17
-  Request &syncId(CobId &out);       // класс 0x19
+  Request &syncId();                 // класс 0x19; результат — request.get(CobId &)
   Request &listEmcyId(CobId cobId);  // класс 0x1F
   Request &setEmcyId(CobId cobId);   // класс 0x18
-  Request &emcyId(CobId &out);       // класс 0x1A
+  Request &emcyId();                 // класс 0x1A; результат — request.get(CobId &)
 
-  // Последнее EMCY-сообщение узла из устройства (класс 0x1B). То же событие
+  // Последнее EMCY-сообщение узла из устройства (класс 0x1B); результат —
+  // request.get(EmcyEvent &). То же событие
   // приходит асинхронно как EventKind::Emcy.
-  Request &lastEmcy(EmcyEvent &out);
+  Request &lastEmcy();
 
   // --- PDO узла ---
   // COB-ID RPDO (класс 0x15) или TPDO (0x16) узла; до kMaxPdoIds.
-  Request &pdoIds(PdoDirection direction, FixedArray<CobId, kMaxPdoIds> &out);
+  Request &pdoIds(PdoDirection direction);  // результат — request.get(PdoIdList &)
   // Зарегистрировать PDO с явным mapping (класс 0x1C). До kMaxPdoEntries записей.
   Request &installPdo(const PdoMapping &mapping);
   // Удалить mapping-запись (entry = 0 — весь PDO) узла (класс 0x1D).

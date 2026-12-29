@@ -76,8 +76,6 @@ class Link {
     std::uint32_t total = 0;  // ожидаемый размер сегментированного ответа
     std::size_t sdoSlot = 0;  // буфер сегментированного SDO (kNoSlot — не сегментированный)
     bool manual = false;  // создан begin(): без таймаута, ответы не сопоставляются
-    void (*completion)(Request &request, void *ctx) = nullptr;  // колбэк завершения
-    void *completionCtx = nullptr;
   };
 
   // Дескриптор запроса для пользователя: канал + слот. Состояние запроса
@@ -88,11 +86,6 @@ class Link {
   // Ссылка на Request действительна до release(); дескрипторы в пуле не
   // перемещаются в памяти, пока жив Link.
   struct Request {
-    // Вызывается один раз из poll() при переходе в Done. Внутри допустимо
-    // отправлять новые запросы; вызывать poll() из колбэка не нужно (он и так
-    // внутри poll) — повторный вход игнорируется. ctx — указатель, переданный
-    // в setCompletion (обычно — выходной параметр метода фасада).
-    using Completion = void (*)(Request &request, void *ctx);
     using State = Link::RequestState;
 
     Link *link = nullptr;
@@ -118,8 +111,6 @@ class Link {
     // Допустимо вызывать после ready().
     template <typename T>
     bool get(T &out) const;
-
-    void setCompletion(Completion fn, void *ctx);
 
     // Отменить: послать кадр отмены (если у класса он есть) и завершить с
     // Error::Cancelled. Готовый запрос не меняет.
@@ -226,7 +217,7 @@ class Link {
 
   bool keepAliveOn = false;
   std::uint32_t lastKeepAliveMs = 0;
-  bool polling = false;  // повторный вход в poll() из колбэка
+  bool polling = false;  // повторный вход в poll() из приёмника событий
 };
 
 // Дескриптор запроса — часть канала; для фасада и пользователя — cpm::Request.

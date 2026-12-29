@@ -112,18 +112,6 @@ DataView Link::Request::data() const {
   return result;
 }
 
-void Link::Request::setCompletion(Completion fn, void *ctx) {
-  if (slot != nullptr) {
-    slot->completion = fn;
-    slot->completionCtx = ctx;
-    if (slot->state != State::Pending && slot->completion != nullptr) {
-      const Completion call = slot->completion;
-      void *callCtx = slot->completionCtx;
-      call(*this, callCtx);
-    }
-  }
-}
-
 void Link::Request::cancel() {
   if (slot != nullptr && slot->state == State::Pending && link != nullptr) {
     link->sendCancelFrame(*this);
@@ -302,11 +290,6 @@ void Link::finish(Request &r, std::uint8_t status, Error error) {
     s.error = error;
     s.state = RequestState::Done;
     pendingRequests--;
-    if (s.completion != nullptr) {
-      const Request::Completion call = s.completion;  // копия: колбэк может перезаписать себя
-      void *ctx = s.completionCtx;
-      call(r, ctx);
-    }
   }
 }
 

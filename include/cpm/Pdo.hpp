@@ -26,7 +26,7 @@ class Pdo {
   }
 
   // Последние данные PDO (класс 0x38). Пока PDO не приходил — Error::NoData.
-  Request &readLast(Bytes &out);
+  Request &readLast();  // результат — request.get(Bytes &)
 
   // Записать data по смещению offset в образ PDO (класс 0x30) с подтверждением.
   Request &write(DataView data, std::uint8_t offset = 0);
@@ -35,7 +35,7 @@ class Pdo {
   bool writeFast(DataView data, std::uint8_t offset = 0);
 
   // RTR-запрос: устройство шлёт запрос и возвращает ответ PDO (класс 0x31).
-  Request &remote(Bytes &out);
+  Request &remote();  // результат — request.get(Bytes &)
 
   // RTR-запрос без ожидания ответа (бывший PDORemote_Fast).
   bool remoteFast();
@@ -48,7 +48,7 @@ class Pdo {
   Request &changeId(CobId newId);               // класс 0x32 (ответ адресуется новому COB-ID)
 
   // Описание PDO: номер, направление, тип передачи, event timer, mapping (класс 0x37).
-  Request &info(PdoMapping &out);
+  Request &info();  // результат — request.get(PdoMapping &); cobId — из запроса
 
  private:
   Master &master;
@@ -63,7 +63,7 @@ struct PdoData {
 };
 
 // Запрос Master::readPdos: cobIds заполняет вызывающий (до kMaxPdosPerRead),
-// results — библиотека при готовности запроса. Должен жить до готовности.
+// results — request.get(io) после готовности.
 struct PdoRead {
   FixedArray<CobId, kMaxPdosPerRead> cobIds;
   FixedArray<PdoData, kMaxPdosPerRead> results;

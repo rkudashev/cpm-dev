@@ -74,6 +74,14 @@ struct Rig {
     }
   }
 
+  // Дождаться готовности и разобрать ответ.
+  template <typename T>
+  Request &take(Request &r, T &out) {
+    settle(r);
+    static_cast<void>(r.get(out));
+    return r;
+  }
+
   Request &settle(Request &r, std::size_t max = 200) {
     std::size_t turns = 0;
     while (!r.ready() && turns < max) {
@@ -242,7 +250,7 @@ void masterFirmwareVersionDecoded(TestContext &t) {
   Bytes reply = bytes({0x05, 0x00, 0x00, 0x01, 0x02});
   g.dev.on(0x05, &replyBytes, &reply);
   std::uint16_t v = 0;
-  Request &r = g.settle(g.master.firmwareVersion(v));
+  Request &r = g.take(g.master.firmwareVersion(), v);
   check(t, r.ok(), "успех");
   checkEq<int>(t, v, 0x0201, "версия 0x0201");
 }
@@ -261,7 +269,7 @@ void masterScanDecodesBitmask(TestContext &t) {
   append(reply, DataView(mask));
   g.dev.on(0x08, &replyBytes, &reply);
   FixedArray<NodeId, cpm::kMaxNodeIds> out;
-  Request &r = g.settle(g.master.scan(out));
+  Request &r = g.take(g.master.scan(), out);
   check(t, r.ok(), "успех");
   checkEq<std::size_t>(t, out.size(), 3, "три узла");
   if (out.size() == 3) {
@@ -278,7 +286,7 @@ void masterCanStatusFrameHasZeroId(TestContext &t) {
   Bytes reply = bytes({0x27, 0x00, 0x00, 0x00, 0x07, 0x00});
   g.dev.on(0x27, &replyBytes, &reply);
   std::uint8_t st = 0xFF;
-  Request &r = g.settle(g.master.canStatus(st));
+  Request &r = g.take(g.master.canStatus(), st);
   check(t, r.ok(), "успех");
   checkEq<int>(t, st, 0x00, "статус CAN");
   check(t, g.dev.last(0x27) != nullptr && *g.dev.last(0x27) == bytes({0x27, 0x00}), "id 0");
@@ -335,7 +343,7 @@ void masterReadPdosDecodes(TestContext &t) {
   PdoRead io;
   io.cobIds.push_back(CobId{0x185});
   io.cobIds.push_back(CobId{0x205});
-  Request &r = g.settle(g.master.readPdos(io));
+  Request &r = g.take(g.master.readPdos(io), io);
   check(t, r.ok(), "успех");
   checkEq<std::size_t>(t, io.results.size(), 2, "две строки");
   if (io.results.size() == 2) {
@@ -373,7 +381,7 @@ void nodeNmtFramesAndState(TestContext &t) {
   Bytes reply = bytes({0x0F, 0x07, 0x00, 5});
   g.dev.on(0x0F, &replyBytes, &reply);
   NmtState st = NmtState::Unknown;
-  Request &r = g.settle(n.nmtState(st));
+  Request &r = g.take(n.nmtState(), st);
   check(t, r.ok(), "успех");
   checkEq<int>(t, static_cast<int>(st), static_cast<int>(NmtState::Operational), "Operational");
 }
@@ -429,7 +437,7 @@ void sdoReadExpeditedAndAbort(TestContext &t) {
   g.dev.on(0x10, &replyBytes, &reply);
   SdoData out;
   out.push_back(0xEE);
-  Request &r = g.settle(g.master.node(NodeId{5}).sdo(0x1017, 0).read(out));
+  Request &r = g.take(g.master.node(NodeId{5}).sdo(0x1017, 0).read(), out);
   check(t, r.ok(), "успех");
   check(t, out == bytes({0xF4, 0x01}), "данные объекта");
 
@@ -437,7 +445,7 @@ void sdoReadExpeditedAndAbort(TestContext &t) {
   g.dev.on(0x10, &replyBytes, &abort);
   SdoData out2;
   out2.push_back(0xEE);
-  Request &ab = g.settle(g.master.node(NodeId{5}).sdo(0x1017, 0).read(out2));
+  Request &ab = g.take(g.master.node(NodeId{5}).sdo(0x1017, 0).read(), out2);
   checkEq<int>(t, e(ab.error()), e(Error::Aborted), "Aborted");
   check(t, out2 == bytes({0xEE}), "out не тронут: запрос не успешен");
 }
@@ -475,7 +483,7 @@ void sdoReadSegmentedThroughMaster(TestContext &t) {
   g.dev.on(0x10, &emitNextSegment, &s);
   g.dev.onSegNext(&emitNextSegment, &s);
   SdoData out;
-  Request &r = g.settle(g.master.node(NodeId{5}).sdo(0x2100, 2).read(out));
+  Request &r = g.take(g.master.node(NodeId{5}).sdo(0x2100, 2).read(), out);
   check(t, r.ok(), "успех");
   check(t, out == s.expected, "сегменты собраны в out");
 }
@@ -507,14 +515,14 @@ void pdoReadLastAndRemote(TestContext &t) {
   Bytes last = bytes({0x38, 0x05, 0x02, 0x00, 0x01, 0xAA, 0xBB});
   g.dev.on(0x38, &replyBytes, &last);
   Bytes out;
-  Request &r = g.settle(p.readLast(out));
+  Request &r = g.take(p.readLast(), out);
   check(t, r.ok(), "успех");
   check(t, out == bytes({0xAA, 0xBB}), "последние данные PDO");
 
   Bytes remote = bytes({0x31, 0x05, 0x02, 0x00, 0xCC});
   g.dev.on(0x31, &replyBytes, &remote);
   Bytes out2;
-  Request &rr = g.settle(p.remote(out2));
+  Request &rr = g.take(p.remote(), out2);
   check(t, rr.ok(), "успех");
   check(t, out2 == bytes({0xCC}), "ответ на RTR");
   check(t, g.dev.last(0x31) != nullptr && *g.dev.last(0x31) == bytes({0x31, 0x05, 0x02, 0x00}), "кадр RTR");
@@ -546,7 +554,7 @@ void pdoInfoDecoded(TestContext &t) {
   cpm::putLe32(resp, 0x60100208);
   g.dev.on(0x37, &replyBytes, &resp);
   PdoMapping m;
-  Request &r = g.settle(g.master.pdo(CobId{0x0186}).info(m));
+  Request &r = g.take(g.master.pdo(CobId{0x0186}).info(), m);
   check(t, r.ok(), "успех");
   checkEq<int>(t, m.cobId.value, 0x186, "COB-ID");
   checkEq<int>(t, m.number, 1, "номер");
@@ -609,14 +617,16 @@ void nodeSyncEmcyFrames(TestContext &t) {
   Bytes sid = bytes({0x19, 0x07, 0x00, 0x80, 0x00});
   g.dev.on(0x19, &replyBytes, &sid);
   CobId got{0};
-  check(t, g.settle(n.syncId(got)).ok(), "успех");
+  Request &sync = g.settle(n.syncId());
+  check(t, sync.ok() && sync.get(got), "успех");
   checkEq<int>(t, got.value, 0x80, "SYNC COB-ID");
   g.settle(n.listEmcyId(CobId{0x87}));
   check(t, g.dev.last(0x1F) != nullptr && *g.dev.last(0x1F) == bytes({0x1F, 0x07, 0x87, 0x00}), "EMCY list");
   Bytes emcy = bytes({0x1B, 0x07, 0x00, 0x01, 1, 2, 3, 4, 5, 6, 7, 8});
   g.dev.on(0x1B, &replyBytes, &emcy);
   cpm::EmcyEvent last;
-  check(t, g.settle(n.lastEmcy(last)).ok(), "успех");
+  Request &emcyRead = g.settle(n.lastEmcy());
+  check(t, emcyRead.ok() && emcyRead.get(last), "успех");
   checkEq<int>(t, last.node.value, 7, "узел");
   check(t, DataView(last.data) == DataView(bytes({1, 2, 3, 4, 5, 6, 7, 8})), "данные EMCY");
 }
@@ -627,7 +637,8 @@ void nodePdoIdsDecoded(TestContext &t) {
   Bytes reply = bytes({0x15, 0x07, 0x00, 0x07, 0x02, 0x09, 0x02});
   g.dev.on(0x15, &replyBytes, &reply);
   FixedArray<CobId, cpm::kMaxPdoIds> ids;
-  check(t, g.settle(g.master.node(NodeId{7}).pdoIds(cpm::PdoDirection::Rx, ids)).ok(), "успех");
+  Request &idsRead = g.settle(g.master.node(NodeId{7}).pdoIds(cpm::PdoDirection::Rx));
+  check(t, idsRead.ok() && idsRead.get(ids), "успех");
   checkEq<std::size_t>(t, ids.size(), 2, "два COB-ID");
   if (ids.size() == 2) {
     checkEq<int>(t, ids[0].value, 0x207, "0x207");

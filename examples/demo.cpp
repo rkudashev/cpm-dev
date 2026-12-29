@@ -52,8 +52,8 @@ void printEvent(const Event &e, void *) {
   }
 }
 
-// Крутить обмен, пока запрос не завершится.
-bool settle(Master &m, FakeDevice &dev, FakeClock &clock, Request &r, const char *what) {
+// Крутить обмен, пока запрос не завершится; false — ошибка (печатается).
+bool wait(Master &m, FakeDevice &dev, FakeClock &clock, Request &r, const char *what) {
   std::size_t guard = 0;
   while (!r.ready() && guard < 500) {
     m.poll();
@@ -65,6 +65,20 @@ bool settle(Master &m, FakeDevice &dev, FakeClock &clock, Request &r, const char
   if (!ok) {
     std::printf("  %-22s -> %s (status %u)\n", what, cpm::toString(r.error()), static_cast<unsigned>(r.status()));
   }
+  return ok;
+}
+
+// wait() + release().
+bool settle(Master &m, FakeDevice &dev, FakeClock &clock, Request &r, const char *what) {
+  const bool ok = wait(m, dev, clock, r, what);
+  r.release();
+  return ok;
+}
+
+// wait() + разбор ответа в out + release().
+template <typename T>
+bool take(Master &m, FakeDevice &dev, FakeClock &clock, Request &r, T &out, const char *what) {
+  const bool ok = wait(m, dev, clock, r, what) && r.get(out);
   r.release();
   return ok;
 }
@@ -108,7 +122,7 @@ int main() {
   settle(master, dev, clock, master.node(node).nmt(cpm::NmtCommand::Start), "nmt Start");
 
   SdoData heartbeat;
-  settle(master, dev, clock, master.node(node).sdo(0x1017, 0).read(heartbeat), "sdo read 0x1017");
+  take(master, dev, clock, master.node(node).sdo(0x1017, 0).read(), heartbeat, "sdo read 0x1017");
   std::printf("heartbeat =");
   hex(DataView(heartbeat));
   std::printf("\n");
@@ -116,7 +130,7 @@ int main() {
   settle(master, dev, clock, master.node(node).startHeartbeat(500ms, 1500ms), "start heartbeat");
 
   Bytes pdo;
-  settle(master, dev, clock, master.pdo(CobId{0x187}).readLast(pdo), "pdo 0x187 readLast");
+  take(master, dev, clock, master.pdo(CobId{0x187}).readLast(), pdo, "pdo 0x187 readLast");
   std::printf("pdo 0x187 =");
   hex(DataView(pdo));
   std::printf("\n");
