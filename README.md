@@ -11,7 +11,7 @@
   памяти и без внутренних потоков.
 - Код написан по правилам MISRA C++:2023 (см. [Соответствие MISRA](#соответствие-misra-c2023)).
 - Платформы: Windows (Win32 Comm API) и Linux (termios).
-- Объём: ~4050 строк библиотеки вместе с заголовками, 77 тестов.
+- Объём: ~4400 строк библиотеки вместе с заголовками, 81 тест.
 
 ## Содержание
 
@@ -28,15 +28,21 @@
 ```
 Фасад       Master ── Node ── Pdo / SdoObject      команды пользователя; результат — Request::get()
 Канал       Link (FrameReader)                      запрос-ответ, рукопожатие, события, keep-alive
+Цепочки     Sequence ── EdsSequence                 составные операции: много команд — один запрос
 Транспорт   ISerialPort ── ComPort                 последовательный порт
             IClock ────── SteadyClock              монотонное время
 Фундамент   Frame, Decode, Types, Buffer, Config, Error, ByteOrder — общий для всех слоёв
-Сбоку       EdsFile — чтение EDS-файла (только для Master::configureFromEds)
+Сбоку       EdsFile — чтение EDS-файла (только для EdsSequence)
+            ITracer — трассировка линии (необязательно)
 ```
 
 Зависимости направлены только вниз: граф `#include` ацикличен, `Node`/`Pdo`/`SdoObject`
 знают только `Master`, `Master` — только `Link`, `Link` — только транспорт и `Frame`.
 Знание о формате кадра собрано в `Frame`, разбор ответов — в `decode()`.
+`Master` не содержит составных операций: он запускает `Sequence` и двигает её
+в `poll()`. Мастер наблюдает за каналом (события и завершённые запросы) и
+ведёт статус каждого узла (`NodeStatus`) — состояние домена обновляется
+само, пользователь его только читает.
 
 | Класс | Заголовок | Роль |
 |---|---|---|
@@ -50,16 +56,30 @@
 | `Frame` | `cpm/Frame.hpp` | сборка исходящих кадров: `command`, `cancel`, `tagOnly` — единственное место |
 | `ReplyForm`, `replyForm()` | `cpm/Types.hpp` | форма тела ответа по классу команды; по ней `Link` решает, как разбирать |
 | `Link` | `cpm/Link.hpp` | `handshake()`, `send()`, `poll()`, `nextDueIn()`: сопоставление ответов, таймауты, сегменты SDO, события, keep-alive |
-| `Request` | `cpm/Link.hpp` (`Link::Request`) | дескриптор запроса по значению: состояние, статус, данные, `get()`, `cancel()`, `release()` |
+| `Request` | `cpm/Link.hpp` (`Link::Request`) | дескриптор запроса по значению: исход (`Completed`/`Failed`/`Cancelled`/`TimedOut`), статус, данные, `get()`, `cancel()`, `release()` |
 | `decode()`, `Request::get()` | `cpm/Decode.hpp` | разбор готового ответа в тип приёмника (`NodeList`, `CobId`, `SdoData`, `PdoMapping`…) |
-| `Master` | `cpm/Master.hpp` | `start()`, `shutdown()`, `addNode()`, `scan()`, `sendSync()`, `configureFromEds()`, `poll()`, `pollDueIn()` |
-| `Node` | `cpm/Node.hpp` | NMT, Heartbeat/Guarding, SDO, SYNC/EMCY COB-ID, установка PDO |
+| `Sequence` | `cpm/Sequence.hpp` | составная операция: подзапрос в полёте, оценка его результата, завершение своего запроса; наследник задаёт только шаги (`next()`) |
+| `EdsSequence` | `cpm/EdsSequence.hpp` | настройка узла по EDS как цепочка команд |
+| `NodeStatus` | `cpm/Node.hpp` | что мастер знает об узле: `known`, `alive`, NMT-состояние, последнее EMCY, счётчик boot-up |
+| `ITracer` | `cpm/ITracer.hpp` | приёмник байтов, записанных в порт и прочитанных из него |
+| `Master` | `cpm/Master.hpp` | `start()`, `shutdown()`, `addNode()`, `scan()`, `sendSync()`, `configureFromEds()`, `nodeStatus()`, `poll()`, `pollDueIn()` |
+| `Node` | `cpm/Node.hpp` | NMT, Heartbeat/Guarding, SDO, SYNC/EMCY COB-ID, установка PDO; `status()`, `alive()` — состояние узла по данным мастера |
 | `Pdo` | `cpm/Pdo.hpp` | чтение/запись/RTR, параметры передачи, описание PDO |
 | `SdoObject` | `cpm/SdoObject.hpp` | `read()`, `write()`, `abort()` одной записи словаря |
 | `EdsFile` | `cpm/Eds.hpp` | чтение EDS-файла с разворотом `$NODEID` (поиск по тексту, без таблиц); не копируется |
 
 `Node`, `Pdo`, `SdoObject` — лёгкие дескрипторы (ссылка на `Master` + свой id),
-собственного состояния не имеют и не могут «провиснуть».
+собственного состояния не имеют и не могут «провиснуть». `Node::status()`
+отдаёт копию `NodeStatus` мастера — статус живёт в `Master` (128 записей,
+~3 КиБ) и обновляется в `poll()`:
+
+| Событие канала | Что меняется в `NodeStatus` |
+|---|---|
+| `EventKind::BootUp` | `known = true`, `alive = true`, `bootCount++` |
+| `EventKind::NmtError` | `alive = false`, NMT-состояние — `Unknown` |
+| `EventKind::Emcy` | `known = true`, запоминается сообщение |
+| успешный запрос к узлу (любой с node-id) | `known = true`, `alive = true`; `nmtState()` — ещё и NMT-состояние, `lastEmcy()` — ещё и EMCY |
+| успешный `removeNode()` / `removeAndResetNode()`, `shutdown()` | статус сбрасывается |
 
 ### Модель обмена
 
@@ -71,7 +91,8 @@
    события, отправляются keep-alive и запросы следующего сегмента SDO,
    закрываются просроченные запросы. Когда звонить в следующий раз —
    `Master::pollDueIn()`.
-3. Когда `request.ready()` — читаются `ok()`, `error()`, `status()`; данные —
+3. Когда `request.ready()` — читаются исход `state()` (`Completed`,
+   `Failed`, `Cancelled`, `TimedOut`), `error()`, `status()`; данные —
    `request.get(out)`: тип `out` задаёт разбор, `false` — ответ короткий или
    запрос не `ok()` (тогда `out` не меняется).
 4. `request.release()` возвращает слот в пул.
@@ -155,6 +176,7 @@ port.close();
 | Проверка | Смысл |
 |---|---|
 | `request.ready()` | ответ получен (или запрос завершён с ошибкой; отказ без слота — сразу) |
+| `request.state()` | исход: `Completed` — устройство ответило (слово статуса — в `status()`), `Failed`, `Cancelled`, `TimedOut`; `Free` — слот уже освобождён |
 | `request.ok()` | `ready()`, нет ошибки библиотеки и статус устройства 0 |
 | `request.error()` | `Timeout`, `SendFailed`, `Aborted`, `NoData`, `Cancelled`, `PoolExhausted`... — см. `cpm/Error.hpp` |
 | `request.status()` | байт статуса устройства, возвращается как есть при `error() == None` |
@@ -179,7 +201,7 @@ port.close();
 | Объект | Размер | Замечание |
 |---|---|---|
 | `Link` | ~45 КиБ | `kPoolSize` (16) дескрипторов + `kSdoBufferCount` (2) буфера сегментированного SDO по `kSdoDataMax` (16 КиБ) |
-| `Master` | < 1 КиБ | |
+| `Master` | ~4 КиБ | 128 статусов узлов (`NodeStatus`) |
 | `EdsFile` | 256 КиБ | текст файла целиком (`kEdsTextMax`); для стека размещать статически |
 
 Пул дескрипторов: неосвобождённый готовый запрос держит место; когда пул
@@ -224,8 +246,8 @@ sh build.sh format-fix   # переформатировать исходники
 | Файл | Что проверяет |
 |---|---|
 | `test_frame_reader.cpp` | сборка кадров: дробление, мусор, LEN 255, reset |
-| `test_link.cpp` | сборка кадров `Frame`, таблица форм ответов, кадры команд и отмен, сопоставление по id, `'('`, таймаут, SDO abort/сегменты, флаги 0xFF, события 0x40, keep-alive, `nextDueIn`, пул, отказы без слота, `Request::get` |
-| `test_master.cpp` | `start`/`shutdown`, кадры всех методов фасада, единый путь отправки, `pollDueIn`, декодирование ответов, цепочка EDS |
+| `test_link.cpp` | сборка кадров `Frame`, таблица форм ответов, кадры команд и отмен, сопоставление по id, `'('`, таймаут, исходы запроса, SDO abort/сегменты, флаги 0xFF, события 0x40, keep-alive, `nextDueIn`, пул, отказы без слота, `Request::get`, трассировка линии |
+| `test_master.cpp` | `start`/`shutdown`, кадры всех методов фасада, единый путь отправки, `pollDueIn`, декодирование ответов, цепочка EDS, статус узла из событий и запросов |
 | `test_eds.cpp` | разбор секций, чисел, `$NODEID`, загрузка файла |
 
 Прогон под санитайзерами (в образе `cpm-dev`):
@@ -286,9 +308,10 @@ grep-сканом библиотеки (`include/`, `src/`):
 | Нет функциональных макросов | макросы — только include guards (`#ifndef/#define/#endif`, без `#pragma once` и `#undef`) |
 | Знаковые/беззнаковые, сужения | компилируется с `-Wconversion -Wsign-conversion -Werror`; индексы — `std::size_t`, преобразования — `static_cast` |
 | Инициализация | у каждого поля и переменной есть инициализатор; буферы `{}` |
-| `switch` | везде `default`, без fallthrough (ветки RPDO/TPDO цепочки EDS разнесены в `pdoEdsStep`) |
+| `switch` | везде `default`, без fallthrough (ветки RPDO/TPDO цепочки EDS разнесены — `EdsSequence::pdoStep`) |
 | Один выход из функции | во всех функциях библиотеки один `return` |
-| Интерфейсы | `ISerialPort`, `IClock` — чисто виртуальные с префиксом `I`; реализации — `override final` |
+| Интерфейсы | `ISerialPort`, `IClock`, `ITracer` — чисто виртуальные с префиксом `I`; реализации — `override final` |
+| Полиморфизм | только `Sequence` (абстрактный базовый класс с виртуальным деструктором, копирование удалено; наследование открытое, без virtual-баз) — точка расширения для новых составных операций; RTTI не используется |
 | Конструкторы и правило пяти | однопараметрические `explicit`; классы с ресурсом/ссылками — копирование и перемещение `= delete` (`EdsFile` — тоже: 256 КиБ); `Request` — копируемый дескриптор без владения |
 | Члены | camelCase без суффикса; `enum class` с явным базовым типом |
 
