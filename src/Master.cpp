@@ -5,17 +5,14 @@
 // и вернуть Master::send(). Результат читается у готового запроса:
 // Request::get(out) (cpm/Decode.hpp).
 //
-// configureFromEds — небольшой автомат EdsJob: шаг = одна команда; переход к
-// следующему — в poll(), когда подзапрос готов. Поток и «липкий» статус
-// оригинального EDS_Load не нужны.
+// Составных операций в фасаде нет: configureFromEds только запускает
+// EdsSequence (cpm/EdsSequence.hpp), а poll() двигает её наравне с прочими
+// запросами канала.
 
 #include "cpm/Master.hpp"
 
-#include <array>
-
 #include "cpm/ByteOrder.hpp"
 #include "cpm/Decode.hpp"
-#include "cpm/Eds.hpp"
 #include "cpm/Error.hpp"
 #include "cpm/Frame.hpp"
 
@@ -24,57 +21,9 @@ namespace cpm {
 namespace {
 
 constexpr std::uint8_t kAddModeManual = 2;
-constexpr std::uint16_t kEdsMaxPdoCount = 0x200;
-constexpr std::uint32_t kEdsMaxCobId = 0x7FF;
-constexpr std::uint32_t kEdsMaxMapping = 8;
-constexpr std::size_t kNameMax = 64;
-constexpr std::uint8_t kDefaultTxType = 0xFF;
-
-constexpr std::array<char, 16> kHexDigits{{'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'}};
 
 std::uint16_t toLe16Param(milliseconds ms) {
   return static_cast<std::uint16_t>(ms.count());
-}
-
-// "--- EDS: доступ по строковым литералам и имена секций ---------------------"
-
-bool edsValue(const EdsFile &eds, const char *section, const char *key, TextView &out) {
-  return eds.value(viewOfCString(section, kNameMax), viewOfCString(key, kNameMax), out);
-}
-
-bool edsNumber(const EdsFile &eds, const char *section, const char *key, std::uint32_t &out) {
-  return eds.number(viewOfCString(section, kNameMax), viewOfCString(key, kNameMax), out);
-}
-
-// Имя секции объекта словаря: "%04xsub%u" (например, "1400sub1").
-void writeSectionName(std::array<char, 16> &name, std::uint16_t index, std::uint8_t sub) {
-  std::size_t n = 0;
-  for (std::int32_t shift = 12; shift >= 0; shift -= 4) {
-    const std::size_t digit = static_cast<std::size_t>((index >> static_cast<std::uint32_t>(shift)) & 0xFu);
-    name[n] = kHexDigits[digit];
-    n++;
-  }
-  name[n] = 's';
-  name[n + 1] = 'u';
-  name[n + 2] = 'b';
-  n += 3;
-  const std::uint32_t value = sub;
-  if (value >= 100) {
-    name[n] = kHexDigits[value / 100];
-    n++;
-  }
-  if (value >= 10) {
-    name[n] = kHexDigits[(value / 10) % 10];
-    n++;
-  }
-  name[n] = kHexDigits[value % 10];
-}
-
-bool sectionNumber(const EdsFile &eds, std::uint16_t index, std::uint8_t sub, std::uint32_t &out) {
-  std::array<char, 16> name{};
-  writeSectionName(name, index, sub);
-  const std::size_t nameLen = 7 + (sub >= 100 ? 3 : (sub >= 10 ? 2 : 1));
-  return eds.number(TextView(name.data(), nameLen), viewOfCString("DefaultValue", kNameMax), out);
 }
 
 // Параметры кадра класса 0x30: {Offset, DLen, данные, tail}.
@@ -112,7 +61,7 @@ SdoObject::SdoObject(Master &owner, NodeId node, ObjectIndex idx) : master(owner
 // Master                                                                   //
 //=========================================================================//
 
-Master::Master(Link &link) : channel(link) {
+Master::Master(Link &link) : channel(link), edsSequence(link) {
 }
 
 Request Master::send(Cmd cmd, IdKind kind, std::uint16_t id, DataView params, std::uint16_t matchId) {
@@ -178,7 +127,7 @@ void Master::shutdown() {
   channel.setKeepAliveEnabled(false);
   channel.abortAll(Error::Cancelled);
   static_cast<void>(channel.writeRaw(DataView(frame)));
-  edsJobRunning = false;
+  edsSequence.abort();
   startRequest = Request{};
   isStarted = false;
 }
@@ -299,51 +248,13 @@ std::size_t Master::poll() {
       startRequest = Request{};
     }
   }
-  stepEdsJob();
+  edsSequence.step();
   return events;
 }
 
 //=========================================================================//
 // EDS: настройка узла                                                      //
 //=========================================================================//
-
-// Один PDO из EDS: связь — [base] sub1 (COB-ID), sub2 (тип передачи),
-// sub5 (event timer, TPDO); mapping — [base+0x200]. end = список закончился
-// (секции sub1 нет). has = PDO ставится (COB-ID в 11 битах).
-void Master::edsPdo(const EdsFile &eds, std::uint16_t base, PdoDirection dir, PdoMapping &m, bool &end, bool &has) {
-  end = false;
-  has = false;
-  m = PdoMapping{};
-  m.direction = dir;
-
-  std::uint32_t cobId = 0;
-  if (!sectionNumber(eds, base, 1, cobId)) {
-    end = true;
-  } else if (cobId >= 1 && cobId <= kEdsMaxCobId) {
-    m.cobId = CobId{static_cast<std::uint16_t>(cobId)};
-
-    std::uint32_t txType = 0;
-    m.txType = sectionNumber(eds, base, 2, txType) ? static_cast<std::uint8_t>(txType) : kDefaultTxType;
-    if (dir == PdoDirection::Tx) {
-      std::uint32_t timer = 0;
-      m.eventTimer = sectionNumber(eds, base, 5, timer) ? static_cast<std::uint16_t>(timer) : 0;
-    }
-
-    const std::uint16_t mapBase = static_cast<std::uint16_t>(base + 0x200u);
-    std::uint32_t count = 0;
-    if (sectionNumber(eds, mapBase, 0, count) && count >= 1 && count <= kEdsMaxMapping) {
-      for (std::uint32_t j = 1; j <= count; j++) {
-        std::uint32_t v = 0;
-        if (!sectionNumber(eds, mapBase, static_cast<std::uint8_t>(j), v)) {
-          break;  // запись не разобралась — PDO ставится с тем, что есть
-        }
-        m.entries.push_back(v);
-      }
-    }
-    has = true;
-  }
-  // иначе PDO выключен (cobId == 0) или COB-ID вне 11 бит — пропускается
-}
 
 Request Master::installPdoFrame(NodeId node, const PdoMapping &m) {
   Bytes p;
@@ -366,20 +277,13 @@ Request Master::configureFromEds(NodeId id, const EdsFile &eds, milliseconds del
     lastError = Error::InvalidArgument;
   } else if (!isStarted) {
     lastError = Error::NotStarted;
-  } else if (edsJobRunning) {
+  } else if (edsSequence.active()) {
     lastError = Error::Busy;
   } else {
-    Request *handle = channel.begin();
+    const Request *handle = edsSequence.start(*this, id, eds, delay, responseTimeout);
     if (handle == nullptr) {
       lastError = Error::PoolExhausted;
     } else {
-      edsJob = EdsJob{};
-      edsJob.handle = handle;
-      edsJob.eds = &eds;
-      edsJob.node = id;
-      edsJob.delay = delay;
-      edsJob.responseTimeout = responseTimeout;
-      edsJobRunning = true;
       result = *handle;
     }
   }
@@ -387,142 +291,6 @@ Request Master::configureFromEds(NodeId id, const EdsFile &eds, milliseconds del
     result = channel.reject(lastError, static_cast<Cmd>(0));  // класс 0 — как у ручного запроса
   }
   return result;
-}
-
-void Master::finishEds(EdsJob &job, Error error, std::uint8_t status) {
-  // Снять активность до complete(): колбэк пользователя может запустить новую цепочку.
-  edsJobRunning = false;
-  channel.complete(*job.handle, error, status);
-}
-
-// PDO из EDS для направления dir: RPDO — [1400+i], TPDO — [1800+i].
-void Master::pdoEdsStep(EdsJob &job, PdoDirection dir, EdsStep &step) {
-  const std::uint16_t i = job.pdoIndex;
-  const std::uint16_t base = static_cast<std::uint16_t>((dir == PdoDirection::Rx ? 0x1400u : 0x1800u) + i);
-  PdoMapping m;
-  bool end = false;
-  bool has = false;
-  edsPdo(*job.eds, base, dir, m, end, has);
-  if (end || i + 1u >= kEdsMaxPdoCount) {  // список закончился — к следующему
-    job.step = dir == PdoDirection::Rx ? EdsStepNo::Tpdo : EdsStepNo::Done;
-    job.pdoIndex = 0;
-  } else {
-    job.pdoIndex = static_cast<std::uint16_t>(i + 1u);
-  }
-  if (has) {
-    m.number = static_cast<std::uint16_t>(i + 1u);
-    step.request = installPdoFrame(job.node, m);
-    step.hasRequest = true;
-  }
-}
-
-void Master::nextEdsStep(EdsJob &job, EdsStep &step) {
-  step.request = Request{};
-  step.hasRequest = false;
-  step.finished = false;
-  switch (job.step) {
-    case EdsStepNo::AddNode:
-      step.request = addNode(job.node, job.delay, job.responseTimeout);
-      step.hasRequest = true;
-      job.step = EdsStepNo::NmtStart;
-      break;
-
-    case EdsStepNo::NmtStart: {
-      // Секция [1000] обязательна: её нет — файл не EDS устройства.
-      TextView deviceType;
-      if (!edsValue(*job.eds, "1000", "DefaultValue", deviceType)) {
-        finishEds(job, Error::InvalidArgument, 0);
-        step.finished = true;
-      } else {
-        step.request = node(job.node).nmt(NmtCommand::Start);
-        step.hasRequest = true;
-        job.step = EdsStepNo::Sync;
-      }
-      break;
-    }
-
-    case EdsStepNo::Sync: {  // [1005] SYNC COB-ID -> список мастера; секция необязательна
-      job.step = EdsStepNo::Emcy;
-      TextView text;
-      if (edsValue(*job.eds, "1005", "DefaultValue", text)) {
-        std::uint32_t v = 0;
-        if (!edsNumber(*job.eds, "1005", "DefaultValue", v)) {
-          finishEds(job, Error::InvalidArgument, 0);
-          step.finished = true;
-        } else {
-          step.request = node(job.node).listSyncId(CobId{static_cast<std::uint16_t>(v)});
-          step.hasRequest = true;
-        }
-      }
-      break;
-    }
-
-    case EdsStepNo::Emcy: {  // [1014] EMCY COB-ID -> список мастера; 0 или > 0x7FF — пропустить
-      job.step = EdsStepNo::Rpdo;
-      TextView text;
-      if (edsValue(*job.eds, "1014", "DefaultValue", text)) {
-        std::uint32_t v = 0;
-        if (!edsNumber(*job.eds, "1014", "DefaultValue", v)) {
-          finishEds(job, Error::InvalidArgument, 0);
-          step.finished = true;
-        } else if (v >= 1 && v <= kEdsMaxCobId) {
-          step.request = node(job.node).listEmcyId(CobId{static_cast<std::uint16_t>(v)});
-          step.hasRequest = true;
-        }
-      }
-      break;
-    }
-
-    case EdsStepNo::Rpdo:  // RPDO: [1400+i], mapping [1600+i]
-      pdoEdsStep(job, PdoDirection::Rx, step);
-      break;
-
-    case EdsStepNo::Tpdo:  // TPDO: [1800+i], mapping [1A00+i]
-      pdoEdsStep(job, PdoDirection::Tx, step);
-      break;
-
-    default:
-      finishEds(job, Error::None, 0);
-      step.finished = true;
-      break;
-  }
-}
-
-void Master::stepEdsJob() {
-  if (edsJobRunning) {
-    bool running = true;
-    while (running && edsJobRunning) {
-      EdsJob &job = edsJob;
-
-      // Оценить завершённый подзапрос.
-      if (job.sub.slot != nullptr) {
-        if (!job.sub.ready()) {
-          running = false;  // ждём ответ устройства
-        } else {
-          const bool ok = job.sub.ok();
-          const Error err = job.sub.error();
-          const std::uint8_t st = job.sub.status();
-          job.sub.release();
-          job.sub = Request{};
-          if (!ok) {
-            finishEds(job, err, st);
-            running = false;
-          }
-        }
-      }
-
-      // Выполнить шаги, пока один из них не отправит команду.
-      if (running && edsJobRunning) {
-        EdsStep step;
-        nextEdsStep(job, step);
-        if (step.finished) {
-          running = false;  // цепочка завершена
-        } else if (step.hasRequest) {
-          job.sub = step.request;
-        }
-      }
-    }
-  }
 }
 
 //=========================================================================//

@@ -22,7 +22,9 @@ set(CPM_SOURCES
     src/Link.cpp
     src/Decode.cpp
     src/Eds.cpp
+    src/EdsSequence.cpp
     src/Master.cpp
+    src/Sequence.cpp
     ${PLATFORM_DIR}/ComPort.cpp
     ${PLATFORM_DIR}/SteadyClock.cpp)
 

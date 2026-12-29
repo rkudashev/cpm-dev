@@ -21,6 +21,7 @@
 #include "cpm/Buffer.hpp"
 #include "cpm/Config.hpp"
 #include "cpm/Decode.hpp"
+#include "cpm/EdsSequence.hpp"
 #include "cpm/Event.hpp"
 #include "cpm/Link.hpp"
 #include "cpm/Node.hpp"
@@ -30,11 +31,10 @@
 
 namespace cpm {
 
-class EdsFile;
-
 class Master {
  public:
   explicit Master(Link &link);
+
   ~Master() = default;
 
   Master(const Master &) = delete;
@@ -136,48 +136,12 @@ class Master {
   Request installPdoFrame(NodeId node, const PdoMapping &m);
 
  private:
-  enum class EdsStepNo : std::uint8_t {
-    AddNode,
-    NmtStart,
-    Sync,
-    Emcy,
-    Rpdo,
-    Tpdo,
-    Done
-  };
-
-  struct EdsJob {
-    Request *handle = nullptr;  // запрос, возвращённый configureFromEds
-    Request sub;  // текущая команда цепочки (slot == nullptr — подзапроса нет)
-    const EdsFile *eds = nullptr;
-    NodeId node{0};
-    milliseconds delay{0};
-    milliseconds responseTimeout{0};
-    EdsStepNo step = EdsStepNo::AddNode;
-    std::uint16_t pdoIndex = 0;  // i в [1400+i] / [1800+i]
-  };
-
-  struct EdsStep {
-    Request request;  // команда шага (hasRequest == false — шаг без команды)
-    bool hasRequest = false;
-    bool finished = false;  // цепочка завершена (handle заполнен)
-  };
-
-  // Один шаг цепочки EDS. Каждый шаг сам переводит job.step.
-  void nextEdsStep(EdsJob &job, EdsStep &step);
-  void pdoEdsStep(EdsJob &job, PdoDirection dir, EdsStep &step);
-  void finishEds(EdsJob &job, Error error, std::uint8_t status);
-  // Один PDO из EDS: end = список закончился (секции sub1 нет), has = PDO ставится.
-  void edsPdo(const EdsFile &eds, std::uint16_t base, PdoDirection dir, PdoMapping &m, bool &end, bool &has);
-  void stepEdsJob();
-
   Link &channel;
   bool isStarted = false;
   NodeId selfId{0};
   Error lastError = Error::None;
   Request startRequest;  // InitMaster в полёте: ждём в poll() (link == nullptr — ничего не ждём)
-  EdsJob edsJob;
-  bool edsJobRunning = false;
+  EdsSequence edsSequence;  // цепочка configureFromEds
 };
 
 }  // namespace cpm
