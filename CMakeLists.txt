@@ -33,7 +33,11 @@ endif()
 
 target_compile_features(cpm_lite PUBLIC cxx_std_17)
 target_include_directories(cpm_lite PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_compile_options(cpm_lite PRIVATE -Wall -Wextra -Werror -Wpedantic)
+# Строгие предупреждения для всех целей проекта: -Wold-style-cast и -Wsign-conversion
+# прямо соответствуют правилам MISRA C++:2023 о преобразованиях.
+set(CPM_STRICT_FLAGS -Wall -Wextra -Werror -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wnon-virtual-dtor
+                     -Wold-style-cast)
+target_compile_options(cpm_lite PRIVATE ${CPM_STRICT_FLAGS})
 if(NOT WIN32)
   target_compile_options(cpm_lite PRIVATE -fvisibility=hidden)
 endif()

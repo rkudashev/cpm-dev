@@ -6,40 +6,45 @@
 //=========================================================================//
 // Лёгкий дескриптор: узел + индекс/сабиндекс. Создаётся Node::sdo().
 //
-// Чтение: expedited-ответы и сегментированные (до LinkOptions::maxSegmentedSize)
+// Чтение: expedited-ответы и сегментированные (до kSdoDataMax байт)
 // возвращаются одним блоком — сегменты и запрос ':' 02 22 node — внутри Link.
 // SDO-abort -> Request::error() == Error::Aborted, 4 байта кода в data().
 //
-// Запись: до 248 байт (лимит кадра LEN <= 255); сегментированная запись в
-// протоколе не описана.
+// Запись: до kMaxSdoWrite байт (лимит кадра LEN <= 255); сегментированная
+// запись в протоколе не описана.
 
-#include "cpm/Request.hpp"
+#include "cpm/Buffer.hpp"
+#include "cpm/Config.hpp"
+#include "cpm/Link.hpp"
 #include "cpm/Types.hpp"
 
 namespace cpm {
 
 class Master;
 
+// Буфер результата SdoObject::read.
+using SdoData = FixedArray<std::uint8_t, kSdoDataMax>;
+
 class SdoObject {
  public:
   SdoObject(Master &master, NodeId node, ObjectIndex index);
 
   ObjectIndex index() const {
-    return index_;
+    return obj;
   }
   NodeId node() const {
-    return node_;
+    return nodeId;
   }
 
-  // out заполняется при завершении запроса; должен жить до готовности.
-  Request &read(Bytes &out);
-  Request &write(const Bytes &data);
-  Request &abort(uint32_t code);
+  // out заполняется при успешном завершении запроса; должен жить до готовности.
+  Request &read(SdoData &out);
+  Request &write(DataView data);
+  Request &abort(std::uint32_t code);
 
  private:
-  Master &master_;
-  NodeId node_;
-  ObjectIndex index_;
+  Master &master;
+  NodeId nodeId;
+  ObjectIndex obj;
 };
 
 }  // namespace cpm

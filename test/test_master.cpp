@@ -4,27 +4,32 @@
 
 #include "cpm/Master.hpp"
 
-#include <array>
-#include <cstdio>
-#include <variant>
-#include <fstream>
-#include <string>
-
 #include "FakePort.hpp"
 #include "test_framework.hpp"
 
 using cpm::Bytes;
 using cpm::Cmd;
 using cpm::CobId;
+using cpm::DataView;
+using cpm::EdsFile;
 using cpm::Error;
-using cpm::Event;
+using cpm::EventKind;
+using cpm::FixedArray;
 using cpm::Link;
 using cpm::Master;
 using cpm::NmtState;
 using cpm::NodeId;
 using cpm::PdoMapping;
+using cpm::PdoRead;
 using cpm::Request;
+using cpm::SdoData;
+using cpm::test::EventLog;
+using cpm::test::FakeDevice;
+using cpm::test::FakePort;
+using cpm::test::TestCase;
+using cpm::test::TestContext;
 using namespace cpm::test;
+using namespace std::chrono_literals;
 
 namespace {
 
@@ -32,17 +37,8 @@ int e(Error err) {
   return static_cast<int>(err);
 }
 
-using namespace std::chrono_literals;
-
-// Печать полезных нагрузок команд (для разбора провалов сравнения).
-void dump(const char *what, const std::vector<Bytes> &cmds) {
-  std::printf("  %s (%u):", what, static_cast<unsigned>(cmds.size()));
-  for (const auto &c : cmds) {
-    std::printf(" |");
-    for (const uint8_t b : c)
-      std::printf(" %02X", b);
-  }
-  std::printf("\n");
+void deviceStep(void *ctx) {
+  static_cast<FakeDevice *>(ctx)->step();
 }
 
 struct Rig {
@@ -54,33 +50,51 @@ struct Rig {
 
   Rig() {
     port.openFlag = true;
-    clock.onSleep = [this] { dev.step(); };
+    clock.onSleep = &deviceStep;
+    clock.ctx = &dev;
   }
 
   bool start(NodeId self = NodeId{0}) {
     Request *r = master.start(self, cpm::BaudRate::k125k);
-    if (r == nullptr)
-      return false;
-    settle(*r);
-    return master.started();
+    bool ok = false;
+    if (r != nullptr) {
+      settle(*r);
+      ok = master.started();
+    }
+    return ok;
   }
 
-  void spin(size_t n = 1) {
-    for (size_t i = 0; i < n; i++) {
+  void spin(std::size_t n = 1) {
+    for (std::size_t i = 0; i < n; i++) {
       master.poll();
       dev.step();
       clock.ms++;
     }
   }
 
-  Request &settle(Request &r, size_t max = 200) {
-    while (!r.ready() && max-- > 0)
+  Request &settle(Request &r, std::size_t max = 200) {
+    std::size_t turns = 0;
+    while (!r.ready() && turns < max) {
       spin();
+      turns++;
+    }
     return r;
   }
 };
 
-const std::string kEds =
+// Печать команд устройства (для разбора провалов сравнения).
+void dump(const char *what, const FakeDevice &dev) {
+  std::printf("  %s (%u):", what, static_cast<unsigned>(dev.commands.size()));
+  for (std::size_t i = 0; i < dev.commands.size(); i++) {
+    std::printf(" |");
+    for (std::size_t j = 0; j < dev.commands[i].size(); j++) {
+      std::printf(" %02X", static_cast<unsigned>(dev.commands[i][j]));
+    }
+  }
+  std::printf("\n");
+}
+
+const char *kEds =
     "[1000]\n"
     "ParameterName=Device Type\n"
     "DefaultValue=0x00010191\n"
@@ -117,371 +131,414 @@ const std::string kEds =
     "[1801sub2]\n"
     "DefaultValue=254\n";  // sub1 нет — конец списка TPDO
 
-}  // namespace
+bool parseEds(const char *text, EdsFile &eds, NodeId node) {
+  return EdsFile::parse(text, cpm::viewOfCString(text, cpm::kEdsTextMax).size(), node, eds);
+}
 
 // --- start / shutdown ------------------------------------------------------
 
-TEST(master_start_handshake_and_init) {
+void masterStartHandshakeAndInit(TestContext &t) {
   Rig g;
-  CHECK(!g.master.started());
-  CHECK(g.start(NodeId{5}));
-  CHECK(g.master.started());
-  CHECK_EQ(g.master.nodeId().value, 5);
-  CHECK_EQ(g.dev.handshakes, 1);
-  const Bytes *init = g.dev.last(0x02);
-  CHECK(init != nullptr);
-  CHECK(*init == (Bytes{0x02, 0x05, 0x03}));  // node 5, 125k
-  CHECK(g.link.keepAliveEnabled());
+  check(t, !g.master.started(), "до start не запущен");
+  check(t, g.start(NodeId{5}), "start прошёл");
+  check(t, g.master.started(), "запущен");
+  checkEq<int>(t, g.master.nodeId().value, 5, "node-id мастера");
+  checkEq<int>(t, g.dev.handshakes, 1, "одно рукопожатие");
+  check(t, g.dev.last(0x02) != nullptr && *g.dev.last(0x02) == bytes({0x02, 0x05, 0x03}), "node 5, 125k");
+  check(t, g.link.keepAliveEnabled(), "keep-alive включён");
 }
 
-TEST(master_start_writes_handshake_then_init) {
+struct HandshakeFeeder {
+  FakePort *port = nullptr;
+};
+
+void feedHandshakeReply(void *ctx) {
+  FakePort &port = *static_cast<HandshakeFeeder *>(ctx)->port;
+  if (!port.writes.empty() && port.writes[0].size() == 5) {
+    port.feed(DataView(bytes({'!', '0', '0', '7', '5', '6', '5', 'C', 'P', 'M', '\r', '\n'})));
+  }
+  port.writes.clear();
+}
+
+void masterStartWritesHandshakeThenInit(TestContext &t) {
   FakePort port;
   FakeClock clock;
   Link link{port, clock};
   Master m{link};
+  HandshakeFeeder feeder;
+  feeder.port = &port;
   port.openFlag = true;
-  clock.onSleep = [&] {
-    if (!port.writes.empty() && port.writes.front().size() == 5)
-      port.feed(Bytes{'!', '0', '0', '7', '5', '6', '5', 'C', 'P', 'M', '\r', '\n'});
-    port.writes.clear();
-  };
-  CHECK(m.start(NodeId{0}, cpm::BaudRate::k1000k) != nullptr);
-  CHECK_EQ(port.writes.size(), 2u);                                // InitMaster и кадр отмены
-  CHECK(port.writes[0] == (Bytes{0x3A, 0x03, 0x02, 0x00, 0x07}));  // node 0, 1000k
-  CHECK(port.writes[1] == (Bytes{0x3A, 0x03, 0x60, 0x02, 0x00}));
+  clock.onSleep = &feedHandshakeReply;
+  clock.ctx = &feeder;
+  check(t, m.start(NodeId{0}, cpm::BaudRate::k1000k) != nullptr, "start прошёл");
+  checkEq<std::size_t>(t, port.writes.size(), 2, "InitMaster и кадр отмены");  // InitMaster и кадр отмены
+  check(t, port.writes.size() == 2 && port.writes[0] == bytes({0x3A, 0x03, 0x02, 0x00, 0x07}), "node 0, 1000k");
+  check(t, port.writes.size() == 2 && port.writes[1] == bytes({0x3A, 0x03, 0x60, 0x02, 0x00}), "отмена InitMaster");
 }
 
-TEST(master_start_handshake_fails_when_device_silent) {
+void masterStartHandshakeFailsWhenDeviceSilent(TestContext &t) {
   Rig g;
   g.clock.onSleep = nullptr;  // на рукопожатие никто не отвечает
   Request *r = g.master.start(NodeId{0}, cpm::BaudRate::k125k);
-  CHECK(r == nullptr);
-  CHECK_EQ(e(g.master.error()), e(Error::HandshakeFailed));
-  CHECK(!g.master.started());
+  check(t, r == nullptr, "start вернул nullptr");
+  checkEq<int>(t, e(g.master.error()), e(Error::HandshakeFailed), "HandshakeFailed");
+  check(t, !g.master.started(), "не запущен");
 }
 
-TEST(master_start_rejects_invalid_node) {
+void masterStartRejectsInvalidNode(TestContext &t) {
   Rig g;
   Request *r = g.master.start(NodeId{200}, cpm::BaudRate::k125k);
-  CHECK(r == nullptr);
-  CHECK_EQ(e(g.master.error()), e(Error::InvalidArgument));
+  check(t, r == nullptr, "start вернул nullptr");
+  checkEq<int>(t, e(g.master.error()), e(Error::InvalidArgument), "InvalidArgument");
 }
 
-TEST(master_not_started_rejects_commands) {
+void masterNotStartedRejectsCommands(TestContext &t) {
   Rig g;
   Request &r = g.master.addNode(NodeId{5});
-  CHECK(r.ready());
-  CHECK_EQ(e(r.error()), e(Error::NotStarted));
+  check(t, r.ready(), "сразу готов");
+  checkEq<int>(t, e(r.error()), e(Error::NotStarted), "NotStarted");
 }
 
-TEST(master_shutdown) {
+void masterShutdown(TestContext &t) {
   Rig g;
   g.start();
   g.dev.answer = false;
   Request &pending = g.master.node(NodeId{5}).nmt(cpm::NmtCommand::Start);
-  (void)pending;
   g.master.shutdown();
-  CHECK(!g.master.started());
-  CHECK(!g.link.keepAliveEnabled());
-  CHECK(pending.ready());
-  CHECK_EQ(e(pending.error()), e(Error::Cancelled));
+  check(t, !g.master.started(), "не запущен");
+  check(t, !g.link.keepAliveEnabled(), "keep-alive выключен");
+  check(t, pending.ready(), "запрос в полёте завершён");
+  checkEq<int>(t, e(pending.error()), e(Error::Cancelled), "Cancelled");
   g.dev.step();
   bool sawShutdown = false;
-  for (const auto &p : g.dev.raw)
-    sawShutdown = sawShutdown || p == Bytes{0x03};
-  CHECK(sawShutdown);
+  for (std::size_t i = 0; i < g.dev.raw.size(); i++) {
+    sawShutdown = sawShutdown || g.dev.raw[i] == bytes({0x03});
+  }
+  check(t, sawShutdown, ": 01 03 отправлен");
 }
 
 // --- узлы, мастер ----------------------------------------------------------
 
-TEST(master_add_node_frame) {
+void masterAddNodeFrame(TestContext &t) {
   Rig g;
   g.start();
   Request &r = g.settle(g.master.addNode(NodeId{7}, 50ms, 300ms));
-  CHECK(r.ok());
-  const Bytes *cmd = g.dev.last(0x0A);
-  CHECK(cmd != nullptr);
-  CHECK(*cmd == (Bytes{0x0A, 0x07, 0x02, 0x32, 0x00, 0x2C, 0x01}));  // mode 2, delay 50, timeout 300
+  check(t, r.ok(), "успех");
+  check(t, g.dev.last(0x0A) != nullptr && *g.dev.last(0x0A) == bytes({0x0A, 0x07, 0x02, 0x32, 0x00, 0x2C, 0x01}),
+        "mode 2, delay 50, timeout 300");
 }
 
-TEST(master_firmware_version_decoded) {
+void masterFirmwareVersionDecoded(TestContext &t) {
   Rig g;
   g.start();
-  g.dev.on(0x05, [](const Bytes &) { return std::vector<Bytes>{Bytes{0x05, 0x00, 0x00, 0x01, 0x02}}; });
-  uint16_t v = 0;
+  Bytes reply = bytes({0x05, 0x00, 0x00, 0x01, 0x02});
+  g.dev.on(0x05, &replyBytes, &reply);
+  std::uint16_t v = 0;
   Request &r = g.settle(g.master.firmwareVersion(v));
-  CHECK(r.ok());
-  CHECK_EQ(v, 0x0201);
+  check(t, r.ok(), "успех");
+  checkEq<int>(t, v, 0x0201, "версия 0x0201");
 }
 
-TEST(master_scan_decodes_bitmask) {
+void masterScanDecodesBitmask(TestContext &t) {
   Rig g;
   g.start();
-  Bytes mask(16, 0);
+  Bytes mask;
+  for (std::size_t i = 0; i < 16; i++) {
+    mask.push_back(0);
+  }
   mask[0] = 0x02;  // узел 2
   mask[1] = 0x80;  // узел 16
   mask[8] = 0x01;  // узел 65
-  g.dev.on(0x08, [&](const Bytes &) {
-    Bytes p{0x08, 0x00, 0x00};
-    p.insert(p.end(), mask.begin(), mask.end());
-    return std::vector<Bytes>{p};
-  });
-  std::vector<NodeId> out;
+  Bytes reply = bytes({0x08, 0x00, 0x00});
+  append(reply, DataView(mask));
+  g.dev.on(0x08, &replyBytes, &reply);
+  FixedArray<NodeId, cpm::kMaxNodeIds> out;
   Request &r = g.settle(g.master.scan(out));
-  CHECK(r.ok());
-  CHECK_EQ(out.size(), 3u);
+  check(t, r.ok(), "успех");
+  checkEq<std::size_t>(t, out.size(), 3, "три узла");
   if (out.size() == 3) {
-    CHECK_EQ(out[0].value, 2);
-    CHECK_EQ(out[1].value, 16);
-    CHECK_EQ(out[2].value, 65);
+    checkEq<int>(t, out[0].value, 2, "узел 2");
+    checkEq<int>(t, out[1].value, 16, "узел 16");
+    checkEq<int>(t, out[2].value, 65, "узел 65");
   }
-  const Bytes *cmd = g.dev.last(0x08);
-  CHECK(cmd != nullptr);
-  CHECK(*cmd == (Bytes{0x08, 0x00, 0x00}));
+  check(t, g.dev.last(0x08) != nullptr && *g.dev.last(0x08) == bytes({0x08, 0x00, 0x00}), "диапазон 0..0");
 }
 
-TEST(master_can_status_frame_has_zero_id) {
+void masterCanStatusFrameHasZeroId(TestContext &t) {
   Rig g;
   g.start();
-  g.dev.on(0x27, [](const Bytes &) { return std::vector<Bytes>{Bytes{0x27, 0x00, 0x00, 0x00, 0x07, 0x00}}; });
-  uint8_t st = 0xFF;
+  Bytes reply = bytes({0x27, 0x00, 0x00, 0x00, 0x07, 0x00});
+  g.dev.on(0x27, &replyBytes, &reply);
+  std::uint8_t st = 0xFF;
   Request &r = g.settle(g.master.canStatus(st));
-  CHECK(r.ok());
-  CHECK_EQ(st, 0x00);
-  CHECK(*g.dev.last(0x27) == (Bytes{0x27, 0x00}));
+  check(t, r.ok(), "успех");
+  checkEq<int>(t, st, 0x00, "статус CAN");
+  check(t, g.dev.last(0x27) != nullptr && *g.dev.last(0x27) == bytes({0x27, 0x00}), "id 0");
 }
 
-TEST(master_listen_only_frame) {
+void masterListenOnlyFrame(TestContext &t) {
   Rig g;
   g.start();
   Request &r = g.settle(g.master.setListenOnly(true));
-  CHECK(r.ok());
-  CHECK(*g.dev.last(0x06) == (Bytes{0x06, 0x01}));
+  check(t, r.ok(), "успех");
+  check(t, g.dev.last(0x06) != nullptr && *g.dev.last(0x06) == bytes({0x06, 0x01}), ": 02 06 01");
 }
 
-TEST(master_sync_and_polling_frames) {
+void masterSyncAndPollingFrames(TestContext &t) {
   Rig g;
   g.start();
   g.settle(g.master.sendSync(CobId{0x80}, 100ms, 5));
-  CHECK(*g.dev.last(0x39) == (Bytes{0x39, 0x80, 0x00, 0x64, 0x00, 0x05, 0x00, 0x00, 0x00}));
-  g.settle(g.master.setPdoRemotePolling({CobId{0x185}, CobId{0x205}}, 20ms));
-  CHECK(*g.dev.last(0x23) == (Bytes{0x23, 0x02, 0x85, 0x01, 0x05, 0x02, 0x14, 0x00}));
+  check(t, g.dev.last(0x39) != nullptr && *g.dev.last(0x39) == bytes({0x39, 0x80, 0x00, 0x64, 0x00, 0x05, 0x00, 0x00, 0x00}),
+        "SYNC 0x80, период 100, 5 раз");
 
-  Request &bad = g.master.setPdoRemotePolling({}, 20ms);
-  CHECK(bad.ready());
-  CHECK_EQ(e(bad.error()), e(Error::InvalidArgument));
-  std::vector<CobId> tooMany(126);
-  Request &bad2 = g.master.setPdoRemotePolling(tooMany, 20ms);
-  CHECK_EQ(e(bad2.error()), e(Error::InvalidArgument));
+  FixedArray<CobId, cpm::kMaxPdosPerPolling> ids;
+  ids.push_back(CobId{0x185});
+  ids.push_back(CobId{0x205});
+  g.settle(g.master.setPdoRemotePolling(ids, 20ms));
+  check(t, g.dev.last(0x23) != nullptr && *g.dev.last(0x23) == bytes({0x23, 0x02, 0x85, 0x01, 0x05, 0x02, 0x14, 0x00}),
+        "опрос двух PDO каждые 20 мс");
+
+  ids.clear();
+  Request &bad = g.master.setPdoRemotePolling(ids, 20ms);
+  check(t, bad.ready(), "сразу готов");
+  checkEq<int>(t, e(bad.error()), e(Error::InvalidArgument), "пустой список — InvalidArgument");
 }
 
-TEST(master_read_pdos_decodes) {
+void masterReadPdosDecodes(TestContext &t) {
   Rig g;
   g.start();
   // Ответ: [n][IsNew n][DLen n][данные]
-  g.dev.on(0x24, [](const Bytes &) {
-    return std::vector<Bytes>{Bytes{0x24, 0x00, 0x00, 0x02, 0x01, 0x00, 0x02, 0x01, 0xAA, 0xBB, 0xCC}};
-  });
-  std::vector<cpm::PdoData> out;
-  Request &r = g.settle(g.master.readPdos({CobId{0x185}, CobId{0x205}}, out));
-  CHECK(r.ok());
-  CHECK_EQ(out.size(), 2u);
-  if (out.size() == 2) {
-    CHECK_EQ(out[0].cobId.value, 0x185);
-    CHECK_EQ(out[0].isNew, 1);
-    CHECK(out[0].data == (Bytes{0xAA, 0xBB}));
-    CHECK_EQ(out[1].cobId.value, 0x205);
-    CHECK_EQ(out[1].isNew, 0);
-    CHECK(out[1].data == (Bytes{0xCC}));
+  Bytes reply = bytes({0x24, 0x00, 0x00, 0x02, 0x01, 0x00, 0x02, 0x01, 0xAA, 0xBB, 0xCC});
+  g.dev.on(0x24, &replyBytes, &reply);
+  PdoRead io;
+  io.cobIds.push_back(CobId{0x185});
+  io.cobIds.push_back(CobId{0x205});
+  Request &r = g.settle(g.master.readPdos(io));
+  check(t, r.ok(), "успех");
+  checkEq<std::size_t>(t, io.results.size(), 2, "две строки");
+  if (io.results.size() == 2) {
+    checkEq<int>(t, io.results[0].cobId.value, 0x185, "0: COB-ID");
+    checkEq<int>(t, io.results[0].isNew, 1, "0: новые");
+    check(t, io.results[0].data == bytes({0xAA, 0xBB}), "0: данные");
+    checkEq<int>(t, io.results[1].cobId.value, 0x205, "1: COB-ID");
+    checkEq<int>(t, io.results[1].isNew, 0, "1: не новые");
+    check(t, io.results[1].data == bytes({0xCC}), "1: данные");
   }
-  CHECK(*g.dev.last(0x24) == (Bytes{0x24, 0x02, 0x85, 0x01, 0x05, 0x02}));
+  check(t, g.dev.last(0x24) != nullptr && *g.dev.last(0x24) == bytes({0x24, 0x02, 0x85, 0x01, 0x05, 0x02}),
+        "запрос двух PDO");
 }
 
-TEST(master_events_reach_sink) {
+void masterEventsReachSink(TestContext &t) {
   Rig g;
   g.start();
-  std::vector<Event> events;
-  g.master.setEventSink([&](const Event &ev) { events.push_back(ev); });
-  g.port.feed(frame(Bytes{0x40, 0x00, 0x00, 0x40, 0x09}));
-  CHECK_EQ(g.master.poll(), 1u);
-  CHECK_EQ(events.size(), 1u);
-  CHECK_EQ(std::get<cpm::BootUpEvent>(events[0]).node.value, 9);
+  EventLog log;
+  g.master.setEventSink(&collectEvent, &log);
+  g.port.feed(DataView(frameOf(DataView(bytes({0x40, 0x00, 0x00, 0x40, 0x09})))));
+  checkEq<std::size_t>(t, g.master.poll(), 1, "одно событие");
+  checkEq<std::size_t>(t, log.events.size(), 1, "событие доставлено");
+  check(t, log.events.size() == 1 && log.events[0].kind == EventKind::BootUp && log.events[0].node.value == 9,
+        "boot-up узла 9");
 }
 
 // --- NMT -------------------------------------------------------------------
 
-TEST(node_nmt_frames_and_state) {
+void nodeNmtFramesAndState(TestContext &t) {
   Rig g;
   g.start();
   cpm::Node n = g.master.node(NodeId{7});
   g.settle(n.nmt(cpm::NmtCommand::ResetNode));
-  CHECK(*g.dev.last(0x0E) == (Bytes{0x0E, 0x07, 0x81}));
-  g.dev.on(0x0F, [](const Bytes &) { return std::vector<Bytes>{Bytes{0x0F, 0x07, 0x00, 5}}; });
+  check(t, g.dev.last(0x0E) != nullptr && *g.dev.last(0x0E) == bytes({0x0E, 0x07, 0x81}), "ResetNode");
+  Bytes reply = bytes({0x0F, 0x07, 0x00, 5});
+  g.dev.on(0x0F, &replyBytes, &reply);
   NmtState st = NmtState::Unknown;
   Request &r = g.settle(n.nmtState(st));
-  CHECK(r.ok());
-  CHECK_EQ(static_cast<int>(st), static_cast<int>(NmtState::Operational));
+  check(t, r.ok(), "успех");
+  checkEq<int>(t, static_cast<int>(st), static_cast<int>(NmtState::Operational), "Operational");
 }
 
-TEST(node_heartbeat_and_guarding_frames) {
+void nodeHeartbeatAndGuardingFrames(TestContext &t) {
   Rig g;
   g.start();
   cpm::Node n = g.master.node(NodeId{7});
   g.settle(n.startHeartbeat(500ms, 1000ms));
-  CHECK(*g.dev.last(0x0D) == (Bytes{0x0D, 0x07, 0xF4, 0x01, 0xE8, 0x03}));
+  check(t, g.dev.last(0x0D) != nullptr && *g.dev.last(0x0D) == bytes({0x0D, 0x07, 0xF4, 0x01, 0xE8, 0x03}),
+        "heartbeat 500/1000");
   g.settle(n.startGuarding(200ms, 3));
-  CHECK(*g.dev.last(0x0C) == (Bytes{0x0C, 0x07, 0xC8, 0x00, 0x03}));
+  check(t, g.dev.last(0x0C) != nullptr && *g.dev.last(0x0C) == bytes({0x0C, 0x07, 0xC8, 0x00, 0x03}), "guarding 200 × 3");
   g.settle(n.setResponseTiming(10ms, 300ms));
-  CHECK(*g.dev.last(0x2A) == (Bytes{0x2A, 0x07, 0x0A, 0x00, 0x2C, 0x01}));
+  check(t, g.dev.last(0x2A) != nullptr && *g.dev.last(0x2A) == bytes({0x2A, 0x07, 0x0A, 0x00, 0x2C, 0x01}),
+        "delay 10, timeout 300");
 }
 
 // --- SDO -------------------------------------------------------------------
 
-TEST(sdo_write_frame_and_limit) {
+void sdoWriteFrameAndLimit(TestContext &t) {
   Rig g;
   g.start();
-  Bytes data{0xDE, 0xAD, 0xBE, 0xEF};
-  Request &r = g.settle(g.master.node(NodeId{5}).sdo(0x1010, 3).write(data));
-  CHECK(r.ok());
-  CHECK(*g.dev.last(0x11) == (Bytes{0x11, 0x05, 0x10, 0x10, 0x03, 0x04, 0x00, 0xDE, 0xAD, 0xBE, 0xEF}));
-  Request &big = g.master.node(NodeId{5}).sdo(0x1010, 3).write(Bytes(249));
-  CHECK(big.ready());
-  CHECK_EQ(e(big.error()), e(Error::LimitExceeded));
+  Bytes data = bytes({0xDE, 0xAD, 0xBE, 0xEF});
+  Request &r = g.settle(g.master.node(NodeId{5}).sdo(0x1010, 3).write(DataView(data)));
+  check(t, r.ok(), "успех");
+  check(t,
+        g.dev.last(0x11) != nullptr &&
+            *g.dev.last(0x11) == bytes({0x11, 0x05, 0x10, 0x10, 0x03, 0x04, 0x00, 0xDE, 0xAD, 0xBE, 0xEF}),
+        "кадр записи");
+  Bytes big;
+  for (std::size_t i = 0; i < 249; i++) {
+    big.push_back(0);
+  }
+  Request &tooBig = g.master.node(NodeId{5}).sdo(0x1010, 3).write(DataView(big));
+  check(t, tooBig.ready(), "сразу готов");
+  checkEq<int>(t, e(tooBig.error()), e(Error::LimitExceeded), "249 байт — LimitExceeded");
 }
 
-TEST(sdo_abort_frame) {
+void sdoAbortFrame(TestContext &t) {
   Rig g;
   g.start();
   Request &r = g.settle(g.master.node(NodeId{5}).sdo(0x1010, 3).abort(0x06020000));
-  CHECK(r.ok());
-  CHECK(*g.dev.last(0x12) == (Bytes{0x12, 0x05, 0x10, 0x10, 0x03, 0x00, 0x00, 0x02, 0x06}));
+  check(t, r.ok(), "успех");
+  check(t, g.dev.last(0x12) != nullptr && *g.dev.last(0x12) == bytes({0x12, 0x05, 0x10, 0x10, 0x03, 0x00, 0x00, 0x02, 0x06}),
+        "кадр abort");
 }
 
-TEST(sdo_read_expedited_and_abort) {
+void sdoReadExpeditedAndAbort(TestContext &t) {
   Rig g;
   g.start();
-  g.dev.on(0x10, [](const Bytes &) {
-    return std::vector<Bytes>{Bytes{0x10, 0x05, 0xFF, 0x4F, 0x17, 0x10, 0x00, 0xF4, 0x01}};
-  });
-  Bytes out{0xEE};
+  Bytes reply = bytes({0x10, 0x05, 0xFF, 0x4F, 0x17, 0x10, 0x00, 0xF4, 0x01});
+  g.dev.on(0x10, &replyBytes, &reply);
+  SdoData out;
+  out.push_back(0xEE);
   Request &r = g.settle(g.master.node(NodeId{5}).sdo(0x1017, 0).read(out));
-  CHECK(r.ok());
-  CHECK(out == (Bytes{0xF4, 0x01}));
+  check(t, r.ok(), "успех");
+  check(t, out == bytes({0xF4, 0x01}), "данные объекта");
 
-  g.dev.on(0x10, [](const Bytes &) {
-    return std::vector<Bytes>{Bytes{0x10, 0x05, 0x80, 0x80, 0x17, 0x10, 0x00, 0x00, 0x00, 0x09, 0x06}};
-  });
-  Bytes out2{0xEE};
+  Bytes abort = bytes({0x10, 0x05, 0x80, 0x80, 0x17, 0x10, 0x00, 0x00, 0x00, 0x09, 0x06});
+  g.dev.on(0x10, &replyBytes, &abort);
+  SdoData out2;
+  out2.push_back(0xEE);
   Request &ab = g.settle(g.master.node(NodeId{5}).sdo(0x1017, 0).read(out2));
-  CHECK_EQ(e(ab.error()), e(Error::Aborted));
-  CHECK(out2 == (Bytes{0xEE}));  // out не тронут: запрос не успешен
+  checkEq<int>(t, e(ab.error()), e(Error::Aborted), "Aborted");
+  check(t, out2 == bytes({0xEE}), "out не тронут: запрос не успешен");
 }
 
-TEST(sdo_read_segmented_through_master) {
+struct SegSource {
+  std::uint32_t total = 0;
+  std::size_t offset = 0;
+  FixedArray<std::uint8_t, 4096> expected;
+};
+
+void emitNextSegment(FakePort &port, DataView, void *ctx) {
+  SegSource &s = *static_cast<SegSource *>(ctx);
+  if (s.offset < s.total) {
+    Bytes p = bytes({0x10, 0x05, 0xFF, static_cast<std::uint8_t>(s.offset == 0 ? 0x41 : 0x00), 0x21, 0x00, 0x02});
+    cpm::putLe32(p, s.total);
+    const std::size_t left = s.total - s.offset;
+    const std::size_t n = left < 240 ? left : 240;  // 240 байт данных в сегменте, как у устройства
+    for (std::size_t i = 0; i < n; i++) {
+      p.push_back(s.expected[s.offset + i]);
+    }
+    s.offset += n;
+    const Bytes reply = frameOf(DataView(p));
+    port.feed(DataView(reply));
+  }
+}
+
+void sdoReadSegmentedThroughMaster(TestContext &t) {
   Rig g;
   g.start();
-  const uint32_t total = 3000;
-  size_t offset = 0;
-  Bytes expected(total);
-  for (uint32_t i = 0; i < total; i++)
-    expected[i] = static_cast<uint8_t>(i * 7);
-  const auto nextSeg = [&]() -> Bytes {
-    if (offset >= total)
-      return Bytes();
-    Bytes p{0x10, 0x05, 0xFF, offset == 0 ? static_cast<uint8_t>('A') : uint8_t{0x00}, 0x21, 0x00, 0x02};
-    cpm::putLe32(p, total);
-    const size_t n = total - offset < 240 ? total - offset : 240;  // 240 байт данных в сегменте, как у устройства
-    p.insert(p.end(), expected.begin() + static_cast<std::ptrdiff_t>(offset),
-             expected.begin() + static_cast<std::ptrdiff_t>(offset + n));
-    offset += n;
-    return p;
-  };
-  g.dev.on(0x10, [&](const Bytes &) -> std::vector<Bytes> { return {nextSeg()}; });
-  g.dev.onSegNext([&](const Bytes &) -> std::vector<Bytes> {
-    const Bytes p = nextSeg();
-    return p.empty() ? std::vector<Bytes>() : std::vector<Bytes>{p};
-  });
-  Bytes out;
+  SegSource s;
+  s.total = 3000;
+  for (std::uint32_t i = 0; i < s.total; i++) {
+    s.expected.push_back(static_cast<std::uint8_t>(i * 7u));
+  }
+  g.dev.on(0x10, &emitNextSegment, &s);
+  g.dev.onSegNext(&emitNextSegment, &s);
+  SdoData out;
   Request &r = g.settle(g.master.node(NodeId{5}).sdo(0x2100, 2).read(out));
-  CHECK(r.ok());
-  CHECK(out == expected);
+  check(t, r.ok(), "успех");
+  check(t, out == s.expected, "сегменты собраны в out");
 }
 
 // --- PDO -------------------------------------------------------------------
 
-TEST(pdo_write_and_fast_frames) {
+void pdoWriteAndFastFrames(TestContext &t) {
   Rig g;
   g.start();
   cpm::Pdo p = g.master.pdo(CobId{0x0205});
-  g.settle(p.write(Bytes{1, 2, 3}));
-  CHECK(*g.dev.last(0x30) == (Bytes{0x30, 0x05, 0x02, 0x00, 0x03, 0x01, 0x02, 0x03, 0x00}));
-  const size_t before = g.dev.commands.size();
-  CHECK(p.writeFast(Bytes{4, 5}, 1));
+  g.settle(p.write(DataView(bytes({1, 2, 3}))));
+  check(t, g.dev.last(0x30) != nullptr && *g.dev.last(0x30) == bytes({0x30, 0x05, 0x02, 0x00, 0x03, 0x01, 0x02, 0x03, 0x00}),
+        "запись PDO с подтверждением");
+  const std::size_t before = g.dev.commands.size();
+  check(t, p.writeFast(DataView(bytes({4, 5})), 1), "writeFast записан");
   g.dev.step();
-  CHECK_EQ(g.dev.commands.size(), before + 1);
-  CHECK(*g.dev.last(0x30) == (Bytes{0x30, 0x05, 0x02, 0x01, 0x02, 0x04, 0x05, 0x01}));
-  CHECK(p.remoteFast());
+  checkEq<std::size_t>(t, g.dev.commands.size(), before + 1, "команда ушло на одну больше");
+  check(t, g.dev.last(0x30) != nullptr && *g.dev.last(0x30) == bytes({0x30, 0x05, 0x02, 0x01, 0x02, 0x04, 0x05, 0x01}),
+        "writeFast: offset 1, tail 1");
+  check(t, p.remoteFast(), "remoteFast записан");
   g.dev.step();
-  CHECK(*g.dev.last(0x31) == (Bytes{0x31, 0x05, 0x02, 0x01}));
+  check(t, g.dev.last(0x31) != nullptr && *g.dev.last(0x31) == bytes({0x31, 0x05, 0x02, 0x01}), "remoteFast");
 }
 
-TEST(pdo_read_last_and_remote) {
+void pdoReadLastAndRemote(TestContext &t) {
   Rig g;
   g.start();
   cpm::Pdo p = g.master.pdo(CobId{0x0205});
-  g.dev.on(0x38, [](const Bytes &) { return std::vector<Bytes>{Bytes{0x38, 0x05, 0x02, 0x00, 0x01, 0xAA, 0xBB}}; });
+  Bytes last = bytes({0x38, 0x05, 0x02, 0x00, 0x01, 0xAA, 0xBB});
+  g.dev.on(0x38, &replyBytes, &last);
   Bytes out;
   Request &r = g.settle(p.readLast(out));
-  CHECK(r.ok());
-  CHECK(out == (Bytes{0xAA, 0xBB}));
-  g.dev.on(0x31, [](const Bytes &) { return std::vector<Bytes>{Bytes{0x31, 0x05, 0x02, 0x00, 0xCC}}; });
+  check(t, r.ok(), "успех");
+  check(t, out == bytes({0xAA, 0xBB}), "последние данные PDO");
+
+  Bytes remote = bytes({0x31, 0x05, 0x02, 0x00, 0xCC});
+  g.dev.on(0x31, &replyBytes, &remote);
   Bytes out2;
   Request &rr = g.settle(p.remote(out2));
-  CHECK(rr.ok());
-  CHECK(out2 == (Bytes{0xCC}));
-  CHECK(*g.dev.last(0x31) == (Bytes{0x31, 0x05, 0x02, 0x00}));
+  check(t, rr.ok(), "успех");
+  check(t, out2 == bytes({0xCC}), "ответ на RTR");
+  check(t, g.dev.last(0x31) != nullptr && *g.dev.last(0x31) == bytes({0x31, 0x05, 0x02, 0x00}), "кадр RTR");
 }
 
-TEST(pdo_param_frames) {
+void pdoParamFrames(TestContext &t) {
   Rig g;
   g.start();
   cpm::Pdo p = g.master.pdo(CobId{0x0186});
   g.settle(p.setTxType(0xFE));
-  CHECK(*g.dev.last(0x35) == (Bytes{0x35, 0x86, 0x01, 0xFE}));
+  check(t, g.dev.last(0x35) != nullptr && *g.dev.last(0x35) == bytes({0x35, 0x86, 0x01, 0xFE}), "txType");
   g.settle(p.setEventTimer(10ms));
-  CHECK(*g.dev.last(0x36) == (Bytes{0x36, 0x86, 0x01, 0x0A, 0x00}));
+  check(t, g.dev.last(0x36) != nullptr && *g.dev.last(0x36) == bytes({0x36, 0x86, 0x01, 0x0A, 0x00}), "event timer");
   g.settle(p.setInhibitTime(20ms));
-  CHECK(*g.dev.last(0x3A) == (Bytes{0x3A, 0x86, 0x01, 0x14, 0x00}));
+  check(t, g.dev.last(0x3A) != nullptr && *g.dev.last(0x3A) == bytes({0x3A, 0x86, 0x01, 0x14, 0x00}), "inhibit time");
   g.settle(p.setUsedEntries(2));
-  CHECK(*g.dev.last(0x34) == (Bytes{0x34, 0x86, 0x01, 0x02}));
+  check(t, g.dev.last(0x34) != nullptr && *g.dev.last(0x34) == bytes({0x34, 0x86, 0x01, 0x02}), "used entries");
   g.settle(p.changeId(CobId{0x0286}));
-  CHECK(*g.dev.last(0x32) == (Bytes{0x32, 0x86, 0x01, 0x86, 0x02}));
-  CHECK(g.dev.cancels.back() == (Bytes{0x60, 0x32, 0x86, 0x02}));  // отмена — по новому COB-ID
+  check(t, g.dev.last(0x32) != nullptr && *g.dev.last(0x32) == bytes({0x32, 0x86, 0x01, 0x86, 0x02}), "change id");
+  check(t, !g.dev.cancels.empty() && g.dev.cancels[g.dev.cancels.size() - 1] == bytes({0x60, 0x32, 0x86, 0x02}),
+        "отмена — по новому COB-ID");
 }
 
-TEST(pdo_info_decoded) {
+void pdoInfoDecoded(TestContext &t) {
   Rig g;
   g.start();
-  Bytes resp{0x37, 0x86, 0x01, 0x00, 0x01, 0x00, 0x01, 0xFE, 0x64, 0x00, 0x02};
+  Bytes resp = bytes({0x37, 0x86, 0x01, 0x00, 0x01, 0x00, 0x01, 0xFE, 0x64, 0x00, 0x02});
   cpm::putLe32(resp, 0x60000108);
   cpm::putLe32(resp, 0x60100208);
-  g.dev.on(0x37, [&](const Bytes &) { return std::vector<Bytes>{resp}; });
+  g.dev.on(0x37, &replyBytes, &resp);
   PdoMapping m;
   Request &r = g.settle(g.master.pdo(CobId{0x0186}).info(m));
-  CHECK(r.ok());
-  CHECK_EQ(m.cobId.value, 0x186);
-  CHECK_EQ(m.number, 1);
-  CHECK_EQ(static_cast<int>(m.direction), 1);
-  CHECK_EQ(m.txType, 0xFE);
-  CHECK_EQ(m.eventTimer, 100);
-  CHECK_EQ(m.entries.size(), 2u);
+  check(t, r.ok(), "успех");
+  checkEq<int>(t, m.cobId.value, 0x186, "COB-ID");
+  checkEq<int>(t, m.number, 1, "номер");
+  checkEq<int>(t, static_cast<int>(m.direction), 1, "направление Tx");
+  checkEq<int>(t, m.txType, 0xFE, "тип передачи");
+  checkEq<int>(t, m.eventTimer, 100, "event timer");
+  checkEq<std::size_t>(t, m.entries.size(), 2, "две записи mapping");
   if (m.entries.size() == 2) {
-    CHECK_EQ(m.entries[0], 0x60000108u);
-    CHECK_EQ(m.entries[1], 0x60100208u);
+    checkEq<std::uint32_t>(t, m.entries[0], 0x60000108u, "запись 0");
+    checkEq<std::uint32_t>(t, m.entries[1], 0x60100208u, "запись 1");
   }
 }
 
-TEST(node_pdo_install_and_entry_frames) {
+void nodePdoInstallAndEntryFrames(TestContext &t) {
   Rig g;
   g.start();
   PdoMapping m;
@@ -489,151 +546,231 @@ TEST(node_pdo_install_and_entry_frames) {
   m.direction = cpm::PdoDirection::Rx;
   m.number = 1;
   m.txType = 0xFF;
-  m.entries = {0x60000108, 0x60100208};
+  m.entries.push_back(0x60000108);
+  m.entries.push_back(0x60100208);
   g.settle(g.master.node(NodeId{7}).installPdo(m));
-  CHECK(*g.dev.last(0x1C) == (Bytes{0x1C, 0x07, 0x07, 0x02, 0x00, 0x01, 0x00, 0xFF, 0x00, 0x00, 0x02, 0x08, 0x01, 0x00, 0x60,
-                                    0x08, 0x02, 0x10, 0x60}));
+  check(
+      t,
+      g.dev.last(0x1C) != nullptr && *g.dev.last(0x1C) == bytes({0x1C, 0x07, 0x07, 0x02, 0x00, 0x01, 0x00, 0xFF, 0x00, 0x00,
+                                                                 0x02, 0x08, 0x01, 0x00, 0x60, 0x08, 0x02, 0x10, 0x60}),
+      "InstallPdoList");
   g.settle(g.master.node(NodeId{7}).removePdo(CobId{0x0207}, 0));
-  CHECK(*g.dev.last(0x1D) == (Bytes{0x1D, 0x07, 0x07, 0x02, 0x00}));
+  check(t, g.dev.last(0x1D) != nullptr && *g.dev.last(0x1D) == bytes({0x1D, 0x07, 0x07, 0x02, 0x00}), "RemovePdoList");
   g.settle(g.master.node(NodeId{7}).definePdoEntry(CobId{0x0386}, cpm::PdoDirection::Tx, 1, 0x60000101));
-  if (g.dev.last(0x33) == nullptr ||
-      *g.dev.last(0x33) != (Bytes{0x33, 0x07, 0x86, 0x03, 0x01, 0x01, 0x01, 0x01, 0x00, 0x60}))
-    dump("dynamic pdo", g.dev.commands);
-  CHECK(*g.dev.last(0x33) == (Bytes{0x33, 0x07, 0x86, 0x03, 0x01, 0x01, 0x01, 0x01, 0x00, 0x60}));
-  CHECK(g.dev.cancels.back() == (Bytes{0x60, 0x33, 0x86, 0x03}));
+  const bool dynamicOk = g.dev.last(0x33) != nullptr &&
+                         *g.dev.last(0x33) == bytes({0x33, 0x07, 0x86, 0x03, 0x01, 0x01, 0x01, 0x01, 0x00, 0x60});
+  if (!dynamicOk) {
+    dump("dynamic pdo", g.dev);
+  }
+  check(t, dynamicOk, "DynamicPDO");
+  check(t, !g.dev.cancels.empty() && g.dev.cancels[g.dev.cancels.size() - 1] == bytes({0x60, 0x33, 0x86, 0x03}),
+        "отмена DynamicPDO по COB-ID");
 
+  // Сверх ёмкости entries тип не позволит; проверяем границу — ровно kMaxPdoEntries проходит.
   PdoMapping big;
-  big.entries.resize(PdoMapping::kMaxEntries + 1);
+  for (std::size_t i = 0; i < cpm::kMaxPdoEntries; i++) {
+    big.entries.push_back(static_cast<std::uint32_t>(i));
+  }
   Request &lim = g.master.node(NodeId{7}).installPdo(big);
-  CHECK_EQ(e(lim.error()), e(Error::LimitExceeded));
+  check(t, !lim.ready(), "61 запись — запрос отправлен");
+  lim.release();
 }
 
-TEST(node_sync_emcy_frames) {
+void nodeSyncEmcyFrames(TestContext &t) {
   Rig g;
   g.start();
   cpm::Node n = g.master.node(NodeId{7});
   g.settle(n.listSyncId(CobId{0x80}));
-  CHECK(*g.dev.last(0x1E) == (Bytes{0x1E, 0x07, 0x80, 0x00}));
+  check(t, g.dev.last(0x1E) != nullptr && *g.dev.last(0x1E) == bytes({0x1E, 0x07, 0x80, 0x00}), "SYNC list");
   g.settle(n.setSyncId(CobId{0x81}));
-  CHECK(*g.dev.last(0x17) == (Bytes{0x17, 0x07, 0x81, 0x00}));
-  g.dev.on(0x19, [](const Bytes &) { return std::vector<Bytes>{Bytes{0x19, 0x07, 0x00, 0x80, 0x00}}; });
-  CobId sid{0};
-  CHECK(g.settle(n.syncId(sid)).ok());
-  CHECK_EQ(sid.value, 0x80);
+  check(t, g.dev.last(0x17) != nullptr && *g.dev.last(0x17) == bytes({0x17, 0x07, 0x81, 0x00}), "SYNC id");
+  Bytes sid = bytes({0x19, 0x07, 0x00, 0x80, 0x00});
+  g.dev.on(0x19, &replyBytes, &sid);
+  CobId got{0};
+  check(t, g.settle(n.syncId(got)).ok(), "успех");
+  checkEq<int>(t, got.value, 0x80, "SYNC COB-ID");
   g.settle(n.listEmcyId(CobId{0x87}));
-  CHECK(*g.dev.last(0x1F) == (Bytes{0x1F, 0x07, 0x87, 0x00}));
-  g.dev.on(0x1B, [](const Bytes &) { return std::vector<Bytes>{Bytes{0x1B, 0x07, 0x00, 0x01, 1, 2, 3, 4, 5, 6, 7, 8}}; });
-  cpm::EmcyEvent emcy;
-  CHECK(g.settle(n.lastEmcy(emcy)).ok());
-  CHECK_EQ(emcy.node.value, 7);
-  CHECK(emcy.data == (std::array<uint8_t, 8>{1, 2, 3, 4, 5, 6, 7, 8}));
+  check(t, g.dev.last(0x1F) != nullptr && *g.dev.last(0x1F) == bytes({0x1F, 0x07, 0x87, 0x00}), "EMCY list");
+  Bytes emcy = bytes({0x1B, 0x07, 0x00, 0x01, 1, 2, 3, 4, 5, 6, 7, 8});
+  g.dev.on(0x1B, &replyBytes, &emcy);
+  cpm::EmcyEvent last;
+  check(t, g.settle(n.lastEmcy(last)).ok(), "успех");
+  checkEq<int>(t, last.node.value, 7, "узел");
+  check(t, DataView(last.data) == DataView(bytes({1, 2, 3, 4, 5, 6, 7, 8})), "данные EMCY");
 }
 
-TEST(node_pdo_ids_decoded) {
+void nodePdoIdsDecoded(TestContext &t) {
   Rig g;
   g.start();
-  g.dev.on(0x15, [](const Bytes &) { return std::vector<Bytes>{Bytes{0x15, 0x07, 0x00, 0x07, 0x02, 0x09, 0x02}}; });
-  std::vector<CobId> ids;
-  CHECK(g.settle(g.master.node(NodeId{7}).pdoIds(cpm::PdoDirection::Rx, ids)).ok());
-  CHECK_EQ(ids.size(), 2u);
+  Bytes reply = bytes({0x15, 0x07, 0x00, 0x07, 0x02, 0x09, 0x02});
+  g.dev.on(0x15, &replyBytes, &reply);
+  FixedArray<CobId, cpm::kMaxPdoIds> ids;
+  check(t, g.settle(g.master.node(NodeId{7}).pdoIds(cpm::PdoDirection::Rx, ids)).ok(), "успех");
+  checkEq<std::size_t>(t, ids.size(), 2, "два COB-ID");
   if (ids.size() == 2) {
-    CHECK_EQ(ids[0].value, 0x207);
-    CHECK_EQ(ids[1].value, 0x209);
+    checkEq<int>(t, ids[0].value, 0x207, "0x207");
+    checkEq<int>(t, ids[1].value, 0x209, "0x209");
   }
 }
 
 // --- EDS: настройка узла ----------------------------------------------------
 
-TEST(eds_configure_sends_full_sequence) {
+void edsConfigureSendsFullSequence(TestContext &t) {
   Rig g;
   g.start();
-  cpm::EdsFile eds = cpm::EdsFile::parse(kEds, NodeId{7});
+  EdsFile eds;
+  check(t, parseEds(kEds, eds, NodeId{7}), "EDS разобран");
   Request *job = g.master.configureFromEds(NodeId{7}, eds, 50ms, 300ms);
-  CHECK(job != nullptr);
-  CHECK(!job->ready());
-  size_t turns = 0;
-  while (!job->ready() && turns++ < 100)
-    g.spin();
-  CHECK(job->ready());
-  CHECK(job->ok());
+  check(t, job != nullptr, "цепочка запущена");
+  if (job != nullptr) {
+    check(t, !job->ready(), "цепочка в работе");
+    std::size_t turns = 0;
+    while (!job->ready() && turns < 100) {
+      g.spin();
+      turns++;
+    }
+    check(t, job->ready(), "цепочка завершена");
+    check(t, job->ok(), "успех");
 
-  // Цепочка: AddNode, NMT Start, SYNC, EMCY, RPDO, TPDO
-  std::vector<uint8_t> classes;
-  for (const auto &c : g.dev.commands)
-    classes.push_back(c.empty() ? 0 : c[0]);
-  const std::vector<uint8_t> expected{0x02, 0x0A, 0x0E, 0x1E, 0x1F, 0x1C, 0x1C};  // 0x02 — InitMaster от start()
-  if (classes != expected)
-    dump("eds sequence", g.dev.commands);
-  CHECK(classes == expected);
-  CHECK_EQ(g.dev.commands.size(), expected.size());
-  if (g.dev.commands.size() != expected.size())
-    return;
-
-  CHECK(g.dev.commands[0 + 1] == (Bytes{0x0A, 0x07, 0x02, 0x32, 0x00, 0x2C, 0x01}));
-  CHECK(g.dev.commands[1 + 1] == (Bytes{0x0E, 0x07, 0x01}));
-  CHECK(g.dev.commands[2 + 1] == (Bytes{0x1E, 0x07, 0x80, 0x00}));
-  CHECK(g.dev.commands[3 + 1] == (Bytes{0x1F, 0x07, 0x87, 0x00}));  // 0x80 + node 7
-  // RPDO: cob 0x207 ($NODEID+0x200), Rx, no 1, txType 255, timer 0, 2 записи
-  CHECK(g.dev.commands[4 + 1] == (Bytes{0x1C, 0x07, 0x07, 0x02, 0x00, 0x01, 0x00, 0xFF, 0x00, 0x00, 0x02, 0x08, 0x01, 0x00,
-                                        0x60, 0x08, 0x02, 0x10, 0x60}));
-  // TPDO: cob 0x187, Tx, no 1, txType 254, event timer 100, 1 запись
-  CHECK(g.dev.commands[5 + 1] ==
-        (Bytes{0x1C, 0x07, 0x87, 0x01, 0x01, 0x01, 0x00, 0xFE, 0x64, 0x00, 0x01, 0x10, 0x00, 0x00, 0x20}));
-  CHECK_EQ(g.link.pendingCount(), 0u);
-  job->release();
+    // Цепочка: AddNode, NMT Start, SYNC, EMCY, RPDO, TPDO
+    FixedArray<std::uint8_t, 16> classes;
+    for (std::size_t i = 0; i < g.dev.commands.size(); i++) {
+      classes.push_back(g.dev.commands[i].empty() ? 0 : g.dev.commands[i][0]);
+    }
+    // 0x02 — InitMaster от start()
+    const Bytes expected = bytes({0x02, 0x0A, 0x0E, 0x1E, 0x1F, 0x1C, 0x1C});
+    if (!(classes == expected)) {
+      dump("eds sequence", g.dev);
+    }
+    check(t, classes == expected, "последовательность команд");
+    if (g.dev.commands.size() == expected.size()) {
+      check(t, g.dev.commands[1] == bytes({0x0A, 0x07, 0x02, 0x32, 0x00, 0x2C, 0x01}), "AddNode");
+      check(t, g.dev.commands[2] == bytes({0x0E, 0x07, 0x01}), "NMT Start");
+      check(t, g.dev.commands[3] == bytes({0x1E, 0x07, 0x80, 0x00}), "SYNC list");
+      check(t, g.dev.commands[4] == bytes({0x1F, 0x07, 0x87, 0x00}), "EMCY list: 0x80 + node 7");
+      // RPDO: cob 0x207 ($NODEID+0x200), Rx, no 1, txType 255, timer 0, 2 записи
+      check(t,
+            g.dev.commands[5] == bytes({0x1C, 0x07, 0x07, 0x02, 0x00, 0x01, 0x00, 0xFF, 0x00, 0x00, 0x02, 0x08, 0x01, 0x00,
+                                        0x60, 0x08, 0x02, 0x10, 0x60}),
+            "RPDO");
+      // TPDO: cob 0x187, Tx, no 1, txType 254, event timer 100, 1 запись
+      check(t,
+            g.dev.commands[6] ==
+                bytes({0x1C, 0x07, 0x87, 0x01, 0x01, 0x01, 0x00, 0xFE, 0x64, 0x00, 0x01, 0x10, 0x00, 0x00, 0x20}),
+            "TPDO");
+    }
+    checkEq<std::size_t>(t, g.link.pendingCount(), 0, "ничего в полёте");
+    job->release();
+  }
 }
 
-TEST(eds_configure_fails_on_step_error) {
+void edsConfigureFailsOnStepError(TestContext &t) {
   Rig g;
   g.start();
   g.dev.setStatus(0x0E, 9);  // NMT Start отвечает ошибкой
-  cpm::EdsFile eds = cpm::EdsFile::parse(kEds, NodeId{7});
+  EdsFile eds;
+  static_cast<void>(parseEds(kEds, eds, NodeId{7}));
   Request *job = g.master.configureFromEds(NodeId{7}, eds);
-  size_t turns = 0;
-  while (!job->ready() && turns++ < 100)
-    g.spin();
-  CHECK(job->ready());
-  CHECK(!job->ok());
-  CHECK_EQ(job->status(), 9);
-  CHECK_EQ(e(job->error()), e(Error::None));  // слово устройства
-  CHECK_EQ(g.link.pendingCount(), 0u);
+  check(t, job != nullptr, "цепочка запущена");
+  if (job != nullptr) {
+    g.settle(*job, 100);
+    check(t, job->ready(), "цепочка завершена");
+    check(t, !job->ok(), "не успех");
+    checkEq<int>(t, job->status(), 9, "статус устройства");
+    checkEq<int>(t, e(job->error()), e(Error::None), "слово устройства, не библиотека");
+    checkEq<std::size_t>(t, g.link.pendingCount(), 0, "ничего в полёте");
+    job->release();
+  }
 }
 
-TEST(eds_configure_requires_valid_file_and_single_job) {
+void edsConfigureRequiresValidFileAndSingleJob(TestContext &t) {
   Rig g;
   g.start();
-  cpm::EdsFile empty;
-  CHECK(g.master.configureFromEds(NodeId{7}, empty) == nullptr);
-  CHECK_EQ(e(g.master.error()), e(Error::InvalidArgument));
+  EdsFile empty;
+  check(t, g.master.configureFromEds(NodeId{7}, empty) == nullptr, "пустой EDS не принимается");
+  checkEq<int>(t, e(g.master.error()), e(Error::InvalidArgument), "InvalidArgument");
 
-  cpm::EdsFile noProfile = cpm::EdsFile::parse("[1017]\nDefaultValue=500\n", NodeId{7});
+  EdsFile noProfile;
+  static_cast<void>(parseEds("[1017]\nDefaultValue=500\n", noProfile, NodeId{7}));
   Request *job = g.master.configureFromEds(NodeId{7}, noProfile);
-  CHECK(job != nullptr);
-  size_t turns = 0;
-  while (!job->ready() && turns++ < 100)
-    g.spin();
-  CHECK(job->ready());
-  CHECK(!job->ok());
-  CHECK_EQ(e(job->error()), e(Error::InvalidArgument));  // нет [1000]
+  check(t, job != nullptr, "цепочка запущена");
+  if (job != nullptr) {
+    g.settle(*job, 100);
+    check(t, job->ready(), "цепочка завершена");
+    check(t, !job->ok(), "не успех");
+    checkEq<int>(t, e(job->error()), e(Error::InvalidArgument), "нет [1000]");
+    job->release();
+  }
 
-  cpm::EdsFile eds = cpm::EdsFile::parse(kEds, NodeId{7});
+  EdsFile eds;
+  static_cast<void>(parseEds(kEds, eds, NodeId{7}));
   Request *a = g.master.configureFromEds(NodeId{7}, eds);
-  CHECK(a != nullptr);
-  CHECK(g.master.configureFromEds(NodeId{8}, eds) == nullptr);  // предыдущая цепочка ещё идёт
-  CHECK_EQ(e(g.master.error()), e(Error::Busy));
+  check(t, a != nullptr, "цепочка запущена");
+  check(t, g.master.configureFromEds(NodeId{8}, eds) == nullptr, "предыдущая цепочка ещё идёт");
+  checkEq<int>(t, e(g.master.error()), e(Error::Busy), "Busy");
+  if (a != nullptr) {
+    g.settle(*a, 100);
+    a->release();
+  }
 }
 
-TEST(eds_configure_timeout_of_step) {
+void edsConfigureTimeoutOfStep(TestContext &t) {
   Rig g;
   g.start();
-  cpm::EdsFile eds = cpm::EdsFile::parse(kEds, NodeId{7});
+  EdsFile eds;
+  static_cast<void>(parseEds(kEds, eds, NodeId{7}));
   Request *job = g.master.configureFromEds(NodeId{7}, eds);
   g.dev.answer = false;
   g.spin(1);  // AddNode отправлен
-  size_t turns = 0;
   g.clock.ms += 1000;
-  while (!job->ready() && turns++ < 5)
-    g.spin();
-  CHECK(job->ready());
-  CHECK_EQ(e(job->error()), e(Error::Timeout));
+  if (job != nullptr) {
+    g.settle(*job, 5);
+    check(t, job->ready(), "цепочка завершена");
+    checkEq<int>(t, e(job->error()), e(Error::Timeout), "Timeout");
+    job->release();
+  }
 }
+
+const TestCase kCases[] = {
+    {"master_start_handshake_and_init", &masterStartHandshakeAndInit},
+    {"master_start_writes_handshake_then_init", &masterStartWritesHandshakeThenInit},
+    {"master_start_handshake_fails_when_device_silent", &masterStartHandshakeFailsWhenDeviceSilent},
+    {"master_start_rejects_invalid_node", &masterStartRejectsInvalidNode},
+    {"master_not_started_rejects_commands", &masterNotStartedRejectsCommands},
+    {"master_shutdown", &masterShutdown},
+    {"master_add_node_frame", &masterAddNodeFrame},
+    {"master_firmware_version_decoded", &masterFirmwareVersionDecoded},
+    {"master_scan_decodes_bitmask", &masterScanDecodesBitmask},
+    {"master_can_status_frame_has_zero_id", &masterCanStatusFrameHasZeroId},
+    {"master_listen_only_frame", &masterListenOnlyFrame},
+    {"master_sync_and_polling_frames", &masterSyncAndPollingFrames},
+    {"master_read_pdos_decodes", &masterReadPdosDecodes},
+    {"master_events_reach_sink", &masterEventsReachSink},
+    {"node_nmt_frames_and_state", &nodeNmtFramesAndState},
+    {"node_heartbeat_and_guarding_frames", &nodeHeartbeatAndGuardingFrames},
+    {"sdo_write_frame_and_limit", &sdoWriteFrameAndLimit},
+    {"sdo_abort_frame", &sdoAbortFrame},
+    {"sdo_read_expedited_and_abort", &sdoReadExpeditedAndAbort},
+    {"sdo_read_segmented_through_master", &sdoReadSegmentedThroughMaster},
+    {"pdo_write_and_fast_frames", &pdoWriteAndFastFrames},
+    {"pdo_read_last_and_remote", &pdoReadLastAndRemote},
+    {"pdo_param_frames", &pdoParamFrames},
+    {"pdo_info_decoded", &pdoInfoDecoded},
+    {"node_pdo_install_and_entry_frames", &nodePdoInstallAndEntryFrames},
+    {"node_sync_emcy_frames", &nodeSyncEmcyFrames},
+    {"node_pdo_ids_decoded", &nodePdoIdsDecoded},
+    {"eds_configure_sends_full_sequence", &edsConfigureSendsFullSequence},
+    {"eds_configure_fails_on_step_error", &edsConfigureFailsOnStepError},
+    {"eds_configure_requires_valid_file_and_single_job", &edsConfigureRequiresValidFileAndSingleJob},
+    {"eds_configure_timeout_of_step", &edsConfigureTimeoutOfStep},
+};
+
+}  // namespace
+
+namespace cpm {
+namespace test {
+TestSuite masterSuite() {
+  return TestSuite{kCases, sizeof(kCases) / sizeof(kCases[0])};
+}
+}  // namespace test
+}  // namespace cpm

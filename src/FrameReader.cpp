@@ -1,54 +1,51 @@
 //=========================================================================//
 // СБОРЩИК КАДРОВ (реализация)                                               //
 //=========================================================================//
-// Аккумулятор держит байты от последнего ':' до конца данных. Полный кадр
-// вырезается, остаток переносится в начало.
+// Побайтовый автомат: вне кадра ищется ':', внутри кадра байты копятся в
+// накопитель, пока не наберётся 2 + LEN. Всё, что между кадрами, — мусор.
 
 #include "cpm/FrameReader.hpp"
 
-#include <algorithm>
-#include <utility>
-
 namespace cpm {
 
-FrameReader::FrameReader(FrameHandler handler) : handler_(std::move(handler)) {
-  acc_.reserve(512);
+namespace {
+
+constexpr std::uint8_t kFrameMark = 0x3A;
+constexpr std::size_t kLenOffset = 1;
+constexpr std::size_t kPayloadOffset = 2;
+
+}  // namespace
+
+FrameReader::FrameReader(FrameHandler frameHandler, void *handlerCtx) : handler(frameHandler), ctx(handlerCtx) {
 }
 
-void FrameReader::feed(const uint8_t *data, size_t n) {
-  if (n == 0)
-    return;
-  acc_.insert(acc_.end(), data, data + n);
+void FrameReader::emitFrame() {
+  const std::size_t len = static_cast<std::size_t>(acc[kLenOffset]);
+  handler(DataView(acc).slice(kPayloadOffset, len), ctx);
+}
 
-  size_t start = 0;
-  while (true) {
-    // Мусор до ':' пропускается.
-    size_t mark = start;
-    while (mark < acc_.size() && acc_[mark] != 0x3A)
-      mark++;
-    if (mark >= acc_.size()) {
-      start = acc_.size();
-      break;
+void FrameReader::feed(DataView data) {
+  for (std::size_t i = 0; i < data.size(); i++) {
+    if (accLen == 0) {
+      if (data[i] == kFrameMark) {
+        acc[0] = kFrameMark;
+        accLen = 1;
+      }
+    } else {
+      acc[accLen] = data[i];
+      accLen++;
+      if (accLen >= kPayloadOffset && accLen == kPayloadOffset + static_cast<std::size_t>(acc[kLenOffset])) {
+        emitFrame();
+        accLen = 0;
+      } else if (accLen >= acc.size()) {
+        accLen = 0;  // максимальный кадр не собрался — это был мусор без ':'
+      }
     }
-    if (acc_.size() - mark < 2) {  // LEN ещё не приехал
-      start = mark;
-      break;
-    }
-    const size_t need = 2 + acc_[mark + 1];
-    if (acc_.size() - mark < need) {  // кадр не целиком
-      start = mark;
-      break;
-    }
-    handler_(acc_[mark + 1], acc_.data() + mark + 2);
-    start = mark + need;
   }
-
-  if (start > 0)
-    acc_.erase(acc_.begin(), acc_.begin() + static_cast<std::ptrdiff_t>(start));
 }
 
 void FrameReader::reset() {
-  acc_.clear();
+  accLen = 0;
 }
 
 }  // namespace cpm

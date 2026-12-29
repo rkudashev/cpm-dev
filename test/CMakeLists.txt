@@ -7,6 +7,6 @@ add_executable(cpm_lite_tests
     test_link.cpp
     test_master.cpp
     test_eds.cpp)
-target_compile_options(cpm_lite_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+target_compile_options(cpm_lite_tests PRIVATE ${CPM_STRICT_FLAGS})
 target_link_libraries(cpm_lite_tests PRIVATE cpm_lite)
 add_test(NAME cpm_lite_tests COMMAND cpm_lite_tests)

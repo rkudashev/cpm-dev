@@ -19,7 +19,7 @@ enum class Error : uint8_t {
   OpenFailed,       // порт не удалось открыть или настроить
   Cancelled,        // запрос отменён вызовом Request::cancel()
   PoolExhausted,    // все дескрипторы запросов заняты (release() не вызван)
-  Busy,             // фоновая операция (configureFromEds) уже выполняется
+  Busy,             // configureFromEds уже идёт или нет буфера сегментированного SDO
   HandshakeFailed,  // устройство не ответило "!007565CPM" на "$00M"
   NotStarted,       // команда отправлена до успешного Master::start()
   InvalidArgument,  // значение вне допустимого диапазона

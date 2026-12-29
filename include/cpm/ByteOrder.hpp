@@ -4,35 +4,40 @@
 //=========================================================================//
 // ПОРЯДОК БАЙТОВ                                                           //
 //=========================================================================//
-// Все 16/32-битные поля кадров — little-endian. Единственное исключение —
-// индекс в ответе SDO-чтения (big-endian), его разбирает SdoObject.
+// Все 16/32-битные поля кадров — little-endian. Положение поля задаётся
+// смещением от начала представления; границы (offset + размер <= size()) —
+// обязанность вызывающего кода.
 
 #include <cstddef>
 #include <cstdint>
 
-#include "cpm/Types.hpp"
+#include "cpm/Buffer.hpp"
 
 namespace cpm {
 
-inline void putLe16(Bytes &b, uint16_t v) {
-  b.push_back(static_cast<uint8_t>(v));
-  b.push_back(static_cast<uint8_t>(v >> 8));
+inline void putLe16(Bytes &b, std::uint16_t v) {
+  b.push_back(static_cast<std::uint8_t>(v));
+  b.push_back(static_cast<std::uint8_t>(v >> 8u));
 }
 
-inline void putLe32(Bytes &b, uint32_t v) {
-  b.push_back(static_cast<uint8_t>(v));
-  b.push_back(static_cast<uint8_t>(v >> 8));
-  b.push_back(static_cast<uint8_t>(v >> 16));
-  b.push_back(static_cast<uint8_t>(v >> 24));
+inline void putLe32(Bytes &b, std::uint32_t v) {
+  b.push_back(static_cast<std::uint8_t>(v));
+  b.push_back(static_cast<std::uint8_t>(v >> 8u));
+  b.push_back(static_cast<std::uint8_t>(v >> 16u));
+  b.push_back(static_cast<std::uint8_t>(v >> 24u));
 }
 
-inline uint16_t getLe16(const uint8_t *p) {
-  return static_cast<uint16_t>(p[0] | (p[1] << 8));
+inline std::uint16_t getLe16(DataView d, std::size_t offset) {
+  const std::uint32_t v = static_cast<std::uint32_t>(d[offset]) | (static_cast<std::uint32_t>(d[offset + 1]) << 8u);
+  return static_cast<std::uint16_t>(v);
 }
 
-inline uint32_t getLe32(const uint8_t *p) {
-  return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16) |
-         (static_cast<uint32_t>(p[3]) << 24);
+inline std::uint32_t getLe32(DataView d, std::size_t offset) {
+  std::uint32_t v = static_cast<std::uint32_t>(d[offset]);
+  v |= static_cast<std::uint32_t>(d[offset + 1]) << 8u;
+  v |= static_cast<std::uint32_t>(d[offset + 2]) << 16u;
+  v |= static_cast<std::uint32_t>(d[offset + 3]) << 24u;
+  return v;
 }
 
 }  // namespace cpm

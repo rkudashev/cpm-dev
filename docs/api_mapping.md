@@ -2,7 +2,7 @@
 
 Как соотносятся 78 функций исходной библиотеки (и её реконструкции
 `../../I7565CPM_reconstructed`) с интерфейсом `I7565CPM_lite`. Для каждой
-функции — Replacement в новом API и существенные отличия в поведении.
+функции — чем она заменяется в новом API и существенные отличия в поведении.
 Описание старого API — `../../I7565CPM_reconstructed/docs/api_reference.md`,
 нового — [../README.md](../README.md).
 
@@ -28,11 +28,14 @@
 | Было | Стало |
 |---|---|
 | `CPM_CTX *Ctx` первым параметром у всех функций | неявно: объекты `Master`, `Node`, `Pdo`, `SdoObject` хранят ссылку на канал |
+| буферы вызывающего (`*Data`, `*NodeList`) | выходной параметр — `FixedArray`/`Bytes`/`SdoData` фиксированной ёмкости из `cpm/Config.hpp` |
+| динамическая память внутри DLL | её нет: все буферы — внутри объектов библиотеки |
 | `BlockMode` у 51 функции | все методы неблокирующие: возвращают `Request&`, завершение — `request.ready()` после `poll()` |
 | повторный вызов той же функции для опроса | состояние читается у `Request` |
 | `CPM_Wait` (40) / `CPM_Processing` (41) | `!request.ready()` |
 | RX-поток внутри DLL | `Master::poll()` вызывает пользователь |
 | свободные функции `I7565CPM_*` | методы классов |
+| `Install*ISR` — указатель на функцию | все колбэки — указатель на функцию + `void *ctx` (без `std::function` и лямбд) |
 
 ## Коды возврата
 
@@ -58,7 +61,7 @@
 
 | Старая функция | Новый API | Отличия |
 |---|---|---|
-| `I7565CPM_CreateContext(CPM_CTX **)` | создание `ComPort`, `Clock`, `Link`, `Master` на стеке или в поле класса | контекст больше не непрозрачный указатель: это четыре объекта, которыми владеет пользователь; `Error::OpenFailed`/`PoolExhausted` не нужны — память выделяется статически |
+| `I7565CPM_CreateContext(CPM_CTX **)` | создание `ComPort`, `SteadyClock`, `Link`, `Master` на стеке или в поле класса | контекст больше не непрозрачный указатель: это четыре объекта, которыми владеет пользователь; `Error::OpenFailed`/`PoolExhausted` не нужны — память выделяется статически |
 | `I7565CPM_DestroyContext(CPM_CTX *)` | деструкторы в обратном порядке, `port.close()` | `shutdown()` перед уничтожением не обязателен: `Link` не владеет портом |
 | `I7565CPM_GetVersion()` | — | версия библиотеки не запрашивается |
 
@@ -82,8 +85,8 @@
 | `I7565CPM_RemoveNode(Ctx, Node, BlockMode)` | `Master::removeNode(id)` | |
 | `I7565CPM_RemoveAndResetNode(Ctx, Node, BlockMode)` | `Master::removeAndResetNode(id)` | |
 | `I7565CPM_DelayAndResponseTimeout(Ctx, Node, Delay, ResTimeout, BlockMode)` | `Node::setResponseTiming(delay, responseTimeout)` | |
-| `I7565CPM_ScanNode(Ctx, S_Node, E_Node, *NodeList, BlockMode)` | `Master::scan(std::vector<NodeId> &out)` | диапазон всегда 1..127; результат — список узлов, а не 16-байтная маска |
-| `I7565CPM_GetNodeList(Ctx, *NodeList, BlockMode)` | `Master::nodeList(std::vector<NodeId> &out)` | то же |
+| `I7565CPM_ScanNode(Ctx, S_Node, E_Node, *NodeList, BlockMode)` | `Master::scan(FixedArray<NodeId, kMaxNodeIds> &out)` | диапазон всегда 1..127; результат — список узлов, а не 16-байтная маска |
+| `I7565CPM_GetNodeList(Ctx, *NodeList, BlockMode)` | `Master::nodeList(FixedArray<NodeId, kMaxNodeIds> &out)` | то же |
 | `I7565CPM_EDS_Load(Ctx, Node, FilePath, DelayTime, ResTimeout, BlockMode)` | `EdsFile::load(path, node)` + `Master::configureFromEds(id, eds, delay, responseTimeout)` | без фонового потока и «липкого» статуса: возвращённый `Request` завершится вместе со всей цепочкой; коды 0x32/0x33 заменены на `Error::InvalidArgument` (`InvalidArgument` также при отсутствии `[1000]`) |
 
 ## NMT
@@ -99,8 +102,8 @@
 
 | Старая функция | Новый API | Отличия |
 |---|---|---|
-| `I7565CPM_SDOReadData(Ctx, Node, Index, SubIndex, *RDLen, *RData, BlockMode)` | `node.sdo(index, sub).read(std::vector<uint8_t> &out)` | сегментированные ответы собираются в один блок в памяти — файл `.seg` и `SDOReadFile` не нужны; abort → `Error::Aborted`, код в `data()` |
-| `I7565CPM_SDOReadFile(Ctx, Node, Index, SubIndex, Start, Len, *RDLen, *RData)` | не нужен: весь объект — в `out` | лимит — `LinkOptions::maxSegmentedSize` (по умолчанию 16 МиБ) |
+| `I7565CPM_SDOReadData(Ctx, Node, Index, SubIndex, *RDLen, *RData, BlockMode)` | `node.sdo(index, sub).read(SdoData &out)` | сегментированные ответы собираются в один блок в памяти — файл `.seg` и `SDOReadFile` не нужны; abort → `Error::Aborted`, код в `data()` |
+| `I7565CPM_SDOReadFile(Ctx, Node, Index, SubIndex, Start, Len, *RDLen, *RData)` | не нужен: весь объект — в `out` | `out` — `SdoData` (буфер `kSdoDataMax` = 16 КиБ); больше — `Error::LimitExceeded`; одновременных сегментированных чтений — 2 (`kSdoBufferCount`), третье — `Error::Busy` |
 | `I7565CPM_SDOWriteData(Ctx, Node, Index, SubIndex, TDLen, *TData, *RDLen, *RData, BlockMode)` | `node.sdo(index, sub).write(data)` | данные ответа устройства не возвращаются (при обычной записи они пусты); abort → `Error::Aborted`; больше 248 байт — `Error::LimitExceeded` |
 | `I7565CPM_SDOAbortTransmit(Ctx, Node, Index, SubIndex, TData, BlockMode)` | `node.sdo(index, sub).abort(code)` | |
 
@@ -112,9 +115,9 @@
 | `I7565CPM_PDOWrite_Fast(Ctx, Cobid, Offset, DLen, *Data)` | `Pdo::writeFast(data, offset)` | возвращает `bool` (успех записи в порт) |
 | `I7565CPM_PDORemote(Ctx, Cobid, *DLen, *RData, BlockMode)` | `Pdo::remote(out)` | |
 | `I7565CPM_PDORemote_Fast(Ctx, Cobid)` | `Pdo::remoteFast()` | возвращает `bool` |
-| `I7565CPM_SetPDORemotePolling(Ctx, PDOCnt, *Cobid, PollingTime, BlockMode)` | `Master::setPdoRemotePolling(cobIds, period)` | 0 или больше 125 COB-ID — `Error::InvalidArgument` |
+| `I7565CPM_SetPDORemotePolling(Ctx, PDOCnt, *Cobid, PollingTime, BlockMode)` | `Master::setPdoRemotePolling(cobIds, period)` | `cobIds` — `FixedArray<CobId, kMaxPdosPerPolling>`; пустой список — `Error::InvalidArgument`, больше 125 не влезает по типу |
 | `I7565CPM_GetPDOLastData(Ctx, Cobid, *IsNew, *DLen, *Data, BlockMode)` | `Pdo::readLast(out)` | флаг `IsNew` не возвращается: данных нет → `Error::NoData` |
-| `I7565CPM_GetMultiPDOData(Ctx, PDOCnt, *Cobid, *IsNew, *DLen, *Data, BlockMode)` | `Master::readPdos(cobIds, std::vector<PdoData> &out)` | `PdoData { cobId, isNew, data }`; больше 25 — `Error::InvalidArgument`; LEN кадра всегда согласован с телом |
+| `I7565CPM_GetMultiPDOData(Ctx, PDOCnt, *Cobid, *IsNew, *DLen, *Data, BlockMode)` | `Master::readPdos(PdoRead &io)` | вызывающий заполняет `io.cobIds` (`FixedArray<CobId, 25>`), библиотека — `io.results` (`PdoData { cobId, isNew, data ≤ 8 байт }`); пустой список — `Error::InvalidArgument`; LEN кадра всегда согласован с телом |
 
 ## PDO: конфигурация
 
@@ -131,8 +134,8 @@
 | `I7565CPM_PDOTxType(Ctx, Cobid, Tx_Type, BlockMode)` | `Pdo::setTxType(txType)` | |
 | `I7565CPM_PDOEventTimer(Ctx, Cobid, Timer, BlockMode)` | `Pdo::setEventTimer(timer)` | |
 | `I7565CPM_PDOInhibitTime(Ctx, Cobid, Time, BlockMode)` | `Pdo::setInhibitTime(time)` | в оригинале всегда возвращала 13; здесь ответ ждётся как обычно |
-| `I7565CPM_GetRxPDOID(Ctx, Node, *PDO_Cnt, *Id_List, BlockMode)` | `Node::pdoIds(PdoDirection::Rx, out)` | |
-| `I7565CPM_GetTxPDOID(Ctx, Node, *PDO_Cnt, *Id_List, BlockMode)` | `Node::pdoIds(PdoDirection::Tx, out)` | |
+| `I7565CPM_GetRxPDOID(Ctx, Node, *PDO_Cnt, *Id_List, BlockMode)` | `Node::pdoIds(PdoDirection::Rx, FixedArray<CobId, kMaxPdoIds> &out)` | |
+| `I7565CPM_GetTxPDOID(Ctx, Node, *PDO_Cnt, *Id_List, BlockMode)` | `Node::pdoIds(PdoDirection::Tx, FixedArray<CobId, kMaxPdoIds> &out)` | |
 
 ## SYNC
 
@@ -158,18 +161,31 @@
 Семь пар `Install*ISR`/`Remove*ISR` и семь геттеров заменены одним приёмником:
 
 ```cpp
-master.setEventSink([](const cpm::Event &e) { /* std::visit или get_if */ });
+void onEvent(const cpm::Event &e, void *ctx) {
+  App &app = *static_cast<App *>(ctx);
+  switch (e.kind) {
+    case cpm::EventKind::BootUp: /* e.node */ break;
+    case cpm::EventKind::Emcy:   /* e.node, e.data */ break;
+    default: break;
+  }
+}
+master.setEventSink(&onEvent, &app);
 ```
+
+В таблице имена старых функций приведены без префикса `I7565CPM_`. Все 21
+функцию (`Install*ISR`, `Remove*ISR`, `Get*`) заменяет единственный
+`Master::setEventSink(EventSink sink, void *ctx)` — обычный указатель на
+функцию с контекстом вызывающего; `Event` — структура с полем `kind`.
 
 | Старые функции | Новое событие | Отличия |
 |---|---|---|
-| `InstallBootUpISR` / `RemoveBootUpISR`, `GetBootUpNodeAfterAdd` | `BootUpEvent { node }` | очередь не переживает `shutdown()` (в оригинале BootUp пережидала) |
-| `InstallEMCYISR` / `RemoveEMCYISR`, `GetEMCYData` | `EmcyEvent { node, data[8] }` | `IsNew` нет; при установленном ISR оригинал обнулял `IsNew` в `ReadLastEMCY` — здесь конфликтов нет |
-| `InstallNMTErrISR` / `RemoveNMTErrISR`, `GetNMTError` | `NmtErrorEvent { node, mode }` | `mode`: 1 — Guarding, 2 — Heartbeat |
-| `InstallReadSDOISR` / `RemoveReadSDOISR`, `GetMasterReadSDOEvent` | `SdoReadEvent { index, sub }` | только разбор события; ответ (`ResponseMasterSDO`) не реализован |
-| `InstallWriteSDOISR` / `RemoveWriteSDOISR`, `GetMasterWriteSDOEvent` | `SdoWriteEvent { index, sub, data }` | то же |
-| `InstallRemotePDOISR` / `RemoveRemotePDOISR`, `GetMasterRemotePDOEvent` | `SdoReadEvent`-аналог `RemotePdoEvent { cobId }` | то же |
-| `InstallRxPDOISR` / `RemoveRxPDOISR`, `GetMasterRxPDOEvent` | `RxPdoEvent { cobId, data }` | то же |
+| `InstallBootUpISR` / `RemoveBootUpISR`, `GetBootUpNodeAfterAdd` | `EventKind::BootUp`: `node` | очередь не переживает `shutdown()` (в оригинале BootUp пережидала) |
+| `InstallEMCYISR` / `RemoveEMCYISR`, `GetEMCYData` | `EventKind::Emcy`: `node`, `data[8]` | `IsNew` нет; при установленном ISR оригинал обнулял `IsNew` в `ReadLastEMCY` — здесь конфликтов нет |
+| `InstallNMTErrISR` / `RemoveNMTErrISR`, `GetNMTError` | `EventKind::NmtError`: `node`, `mode` | `mode`: 1 — Guarding, 2 — Heartbeat |
+| `InstallReadSDOISR` / `RemoveReadSDOISR`, `GetMasterReadSDOEvent` | `EventKind::SdoRead`: `index`, `sub` | только разбор события; ответ (`ResponseMasterSDO`) не реализован |
+| `InstallWriteSDOISR` / `RemoveWriteSDOISR`, `GetMasterWriteSDOEvent` | `EventKind::SdoWrite`: `index`, `sub`, `data` | то же |
+| `InstallRemotePDOISR` / `RemoveRemotePDOISR`, `GetMasterRemotePDOEvent` | `EventKind::RemotePdo`: `cobId` | то же |
+| `InstallRxPDOISR` / `RemoveRxPDOISR`, `GetMasterRxPDOEvent` | `EventKind::RxPdo`: `cobId`, `data` | то же |
 
 ## Slave-режим мастера
 
@@ -177,19 +193,22 @@ master.setEventSink([](const cpm::Event &e) { /* std::visit или get_if */ });
 
 | Старая функция | Новый API | Статус |
 |---|---|---|
-| `I7565CPM_ResponseMasterSDO(Ctx, ResType, Index, SubIndex, Len, *Data)` | — | не реализовано; класс 0x41 объявлен в `Types.hpp`, кадр можно собрать вручную через `Link::writeRaw` |
-| `I7565CPEvents` | — | — |
-| `I7565CPM_ResponseMasterPDO(Ctx, CobId, Len, *Data)` | `Link::writeRaw` с кадром 0x42 | кадр без подтверждения; подтверждение устройства через записи 0x41/0x42 в оригинале ждалось — здесь нет |
-| `-` | — | — |
+| `I7565CPM_ResponseMasterSDO(Ctx, ResType, Index, SubIndex, Len, *Data)` | — | не реализовано. Кадр 0x41 собирается вручную и отправляется `Link::writeRaw`; подтверждение устройства оригинал ждал через запись события 0x41 — здесь ждать нечем |
+| `I7565CPM_ResponseMasterPDO(Ctx, CobId, Len, *Data)` | — | не реализовано; то же для кадра 0x42 |
+| `I7565CPM_MasterSendBootupMsg(Ctx, BlockMode)` | — | не реализовано. Кадр `{':',1,0x49}` уходит `Link::writeRaw` (ответа устройство не присылает) |
+
+Входящие события slave-режима при этом разбираются и приходят в `EventSink`
+(см. предыдущий раздел) — не реализована только ответная часть.
 
 ## Сводка
 
-| | |
-|---|---|
-| Всего функций в старом API | 78 |
-| Имеют прямой Replacement в новом | 66 |
-| Не нужны (встроены в другой метод) | 5 (`CreateContext`, `DestroyContext`, `SetFunctionTimeout`, `SDOReadFile`, `GetVersion`) |
-| Требуют `Link::send` / `writeRaw` напрямую | 3 (`GetCyclicSYNCInfo`, `ResponseMasterSDO`, `ResponseMasterPDO`) |
-| Не реализованы | 4 (`MasterSendBootupMsg`, `InstallPDO`, `RemovePDO`, `GetVersion`) |
+| Категория | Кол-во | Функции |
+|---|---:|---|
+| Прямая замена методом | 48 | все команды мастера, узлов, NMT, SDO, PDO, SYNC, EMCY; `InstallPDO` и `RemovePDO` — через классы 0x1C/0x1D |
+| Заменены приёмником событий `setEventSink` | 21 | 14 `Install*ISR`/`Remove*ISR`, 7 геттеров очередей |
+| Не нужны — встроены в другой механизм | 5 | `CreateContext`, `DestroyContext` (объекты на стеке), `SetFunctionTimeout` (`LinkOptions::timeout`), `SDOReadFile` (сегменты в памяти), `GetVersion` |
+| Отправляются напрямую через `Link::send` | 1 | `GetCyclicSYNCInfo` — обёртки нет, ответ в `data()` |
+| Не реализовано | 3 | `ResponseMasterSDO`, `ResponseMasterPDO`, `MasterSendBootupMsg` — slave-режим мастера |
+| **Итого** | **78** | |
 
-Сводка по группам — в [../README.md](раздел «Что реализовано»).
+Перечень классов протокола с указанием реализованных — в [README.md](../README.md), раздел «Что реализовано».

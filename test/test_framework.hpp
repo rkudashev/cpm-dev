@@ -4,82 +4,68 @@
 //=========================================================================//
 // МИНИМАЛЬНЫЙ ТЕСТОВЫЙ КАРКАС                                              //
 //=========================================================================//
-// TEST(name) регистрирует функцию; CHECK(cond) и CHECK_EQ(a, b) внутри
-// проверяют условие и печатают файл:строку при провале. Итог — числом
-// провалов в коде возврата процесса. Без исключений и внешних зависимостей.
+// Без макросов: тест — именованная функция void(TestContext &), набор тестов
+// — массив TestCase, который test_main.cpp передаёт runSuite(). Проверки —
+// check()/checkEq(): провал печатает сообщение и увеличивает счётчик
+// провалов теста. Итог — числом провалов в коде возврата.
+// Без исключений и внешних зависимостей.
 
+#include <cstddef>
 #include <cstdio>
-#include <string>
-#include <vector>
 
 namespace cpm {
 namespace test {
 
-struct Registry {
-  struct Case {
-    const char *name;
-    void (*fn)();
-  };
-  static std::vector<Case> &cases() {
-    static std::vector<Case> c;
-    return c;
-  }
-  static int &failures() {
-    static int f = 0;
-    return f;
-  }
+struct TestContext {
+  int failures = 0;
 };
 
-struct Registrar {
-  Registrar(const char *name, void (*fn)()) {
-    Registry::cases().push_back(Registry::Case{name, fn});
-  }
+using TestFn = void (*)(TestContext &t);
+
+struct TestCase {
+  const char *name;
+  TestFn fn;
 };
 
-inline int runAll() {
+struct TestSuite {
+  const TestCase *cases;
+  std::size_t count;
+};
+
+inline void check(TestContext &t, bool condition, const char *what) {
+  if (!condition) {
+    t.failures++;
+    std::printf("  FAIL: %s\n", what);
+  }
+}
+
+// Сравнение с печатью обоих значений (для целых).
+template <typename T>
+void checkEq(TestContext &t, const T &actual, const T &expected, const char *what) {
+  if (!(actual == expected)) {
+    t.failures++;
+    std::printf("  FAIL: %s: %lld, ожидалось %lld\n", what, static_cast<long long>(actual),
+                static_cast<long long>(expected));
+  }
+}
+
+inline int runSuite(TestSuite suite) {
   int failedCases = 0;
-  for (const auto &c : Registry::cases()) {
-    const int before = Registry::failures();
-    std::printf("[ RUN  ] %s\n", c.name);
-    c.fn();
-    if (Registry::failures() == before) {
-      std::printf("[  OK  ] %s\n", c.name);
+  for (std::size_t i = 0; i < suite.count; i++) {
+    TestContext t;
+    std::printf("[ RUN  ] %s\n", suite.cases[i].name);
+    suite.cases[i].fn(t);
+    if (t.failures == 0) {
+      std::printf("[  OK  ] %s\n", suite.cases[i].name);
     } else {
-      std::printf("[ FAIL ] %s\n", c.name);
+      std::printf("[ FAIL ] %s\n", suite.cases[i].name);
       failedCases++;
     }
   }
-  std::printf("\n%d тест(ов), %d провал(ов) проверок, %d провал(ов) тестов\n", static_cast<int>(Registry::cases().size()),
-              Registry::failures(), failedCases);
-  return failedCases == 0 ? 0 : 1;
+  return failedCases;
 }
 
 }  // namespace test
 }  // namespace cpm
-
-#define TEST(name)                                             \
-  void name();                                                 \
-  static ::cpm::test::Registrar registrar_##name(#name, name); \
-  void name()
-
-#define CHECK(cond)                                                          \
-  do {                                                                       \
-    if (!(cond)) {                                                           \
-      ::cpm::test::Registry::failures()++;                                   \
-      std::printf("  %s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #cond); \
-    }                                                                        \
-  } while (false)
-
-// Сравнение с печатью обоих значений (для чисел и указателей).
-#define CHECK_EQ(a, b)                                                                            \
-  do {                                                                                            \
-    auto va_ = (a);                                                                               \
-    auto vb_ = (b);                                                                               \
-    if (!(va_ == vb_)) {                                                                          \
-      ::cpm::test::Registry::failures()++;                                                        \
-      std::printf("  %s:%d: CHECK_EQ(%s, %s) failed: %lld vs %lld\n", __FILE__, __LINE__, #a, #b, \
-                  static_cast<long long>(va_), static_cast<long long>(vb_));                      \
-    }                                                                                             \
-  } while (false)
 
 #endif  // CPM_TEST_FRAMEWORK_HPP

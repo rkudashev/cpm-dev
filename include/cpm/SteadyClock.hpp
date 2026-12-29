@@ -5,14 +5,20 @@
 // СИСТЕМНЫЕ МОНОТОННЫЕ МИЛЛИСЕКУНДЫ                                        //
 //=========================================================================//
 
-#include "cpm/Clock.hpp"
+#include "cpm/IClock.hpp"
 
 namespace cpm {
 
-class SteadyClock : public Clock {
+class SteadyClock : public IClock {
  public:
-  uint32_t nowMs() override;
-  void sleepFor(milliseconds ms) override;
+  SteadyClock() = default;
+  ~SteadyClock() override = default;
+
+  SteadyClock(const SteadyClock &) = delete;
+  SteadyClock &operator=(const SteadyClock &) = delete;
+
+  std::uint32_t nowMs() override final;
+  void sleepFor(milliseconds ms) override final;
 };
 
 }  // namespace cpm

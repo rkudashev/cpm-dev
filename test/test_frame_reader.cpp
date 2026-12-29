@@ -2,75 +2,85 @@
 // ТЕСТЫ: сборщик кадров                                                     //
 //=========================================================================//
 
+#include "cpm/Buffer.hpp"
 #include "cpm/FrameReader.hpp"
-#include "cpm/Types.hpp"
 
+#include "FakePort.hpp"
 #include "test_framework.hpp"
 
 using cpm::Bytes;
+using cpm::DataView;
 using cpm::FrameReader;
+using cpm::test::FrameLog;
+using cpm::test::TestCase;
+using cpm::test::TestContext;
+using namespace cpm::test;
 
 namespace {
 
-// Собрать кадр ':' LEN payload.
-Bytes mk(Bytes payload) {
-  Bytes f;
-  f.reserve(payload.size() + 2);
-  f.push_back(0x3A);
-  f.push_back(static_cast<uint8_t>(payload.size()));
-  f.insert(f.end(), payload.begin(), payload.end());
-  return f;
+void frameReaderSingleFrame(TestContext &t) {
+  FrameLog log;
+  FrameReader r{&collectFrame, &log};
+  const Bytes f = frameOf(DataView(bytes({0x82, 0x00, 0x00, 0x00})));
+  r.feed(DataView(f));
+  checkEq<std::size_t>(t, log.frames.size(), 1, "один кадр");
+  check(t, log.frames[0] == bytes({0x82, 0x00, 0x00, 0x00}), "полезная нагрузка передана как есть");
 }
+
+void frameReaderSplitAcrossFeeds(TestContext &t) {
+  FrameLog log;
+  FrameReader r{&collectFrame, &log};
+  Bytes all = frameOf(DataView(bytes({1, 2, 3})));
+  append(all, DataView(frameOf(DataView(bytes({4, 5, 6})))));
+  for (std::size_t i = 0; i < all.size(); i++) {  // по одному байту
+    r.feed(DataView(all).slice(i, 1));
+  }
+  checkEq<std::size_t>(t, log.frames.size(), 2, "два кадра");
+  check(t, log.frames[0] == bytes({1, 2, 3}), "первый кадр");
+  check(t, log.frames[1] == bytes({4, 5, 6}), "второй кадр");
+}
+
+void frameReaderSkipsGarbage(TestContext &t) {
+  FrameLog log;
+  FrameReader r{&collectFrame, &log};
+  Bytes all = bytes({0x21, 0x30, 0x30, 0x37, 0x0D, 0x0A});  // остаток рукопожатия "!007565CPM\r\n" без начала
+  append(all, DataView(frameOf(DataView(bytes({9, 9})))));
+  r.feed(DataView(all));
+  checkEq<std::size_t>(t, log.frames.size(), 1, "мусор пропущен");
+  check(t, log.frames[0] == bytes({9, 9}), "кадр после мусора");
+}
+
+void frameReaderMaxLenAndReset(TestContext &t) {
+  FrameLog log;
+  FrameReader r{&collectFrame, &log};
+  Bytes big;
+  for (std::size_t i = 0; i < 255; i++) {
+    big.push_back(0xAB);
+  }
+  const Bytes f = frameOf(DataView(big));
+  r.feed(DataView(f).slice(0, 10));  // неполный кадр
+  check(t, log.frames.empty(), "неполный кадр не выдан");
+  r.reset();                                     // выбросить накопленное
+  r.feed(DataView(f).slice(10, f.size() - 10));  // остаток без ':' — мусор, кадра нет
+  check(t, log.frames.empty(), "после reset остаток — мусор");
+  r.feed(DataView(f));
+  checkEq<std::size_t>(t, log.frames.size(), 1, "кадр LEN 255 собран");
+  check(t, !log.frames.empty() && log.frames[0] == big, "полезная нагрузка LEN 255");
+}
+
+const TestCase kCases[] = {
+    {"frame_reader_single_frame", &frameReaderSingleFrame},
+    {"frame_reader_split_across_feeds", &frameReaderSplitAcrossFeeds},
+    {"frame_reader_skips_garbage", &frameReaderSkipsGarbage},
+    {"frame_reader_max_len_and_reset", &frameReaderMaxLenAndReset},
+};
 
 }  // namespace
 
-TEST(frame_reader_single_frame) {
-  std::vector<std::pair<uint16_t, Bytes>> got;
-  FrameReader r([&](uint16_t len, const uint8_t *p) { got.emplace_back(len, Bytes(p, p + len)); });
-  const Bytes f = mk({0x82, 0x00, 0x00, 0x00});
-  r.feed(f.data(), f.size());
-  CHECK_EQ(got.size(), 1u);
-  CHECK_EQ(got[0].first, 4);
-  CHECK(got[0].second == (Bytes{0x82, 0x00, 0x00, 0x00}));
+namespace cpm {
+namespace test {
+TestSuite frameReaderSuite() {
+  return TestSuite{kCases, sizeof(kCases) / sizeof(kCases[0])};
 }
-
-TEST(frame_reader_split_across_feeds) {
-  std::vector<Bytes> got;
-  FrameReader r([&](uint16_t, const uint8_t *p) { got.emplace_back(p, p + 3); });
-  const Bytes a = mk({1, 2, 3});
-  const Bytes b = mk({4, 5, 6});
-  Bytes all = a;
-  all.insert(all.end(), b.begin(), b.end());
-  for (size_t i = 0; i < all.size(); i++)  // по одному байту
-    r.feed(all.data() + i, 1);
-  CHECK_EQ(got.size(), 2u);
-  CHECK(got[0] == (Bytes{1, 2, 3}));
-  CHECK(got[1] == (Bytes{4, 5, 6}));
-}
-
-TEST(frame_reader_skips_garbage) {
-  std::vector<Bytes> got;
-  FrameReader r([&](uint16_t, const uint8_t *p) { got.emplace_back(p, p + 2); });
-  Bytes all{0x21, 0x30, 0x30, 0x37, 0x0D, 0x0A};  // остаток рукопожатия "!007565CPM\r\n" без начала
-  const Bytes f = mk({9, 9});
-  all.insert(all.end(), f.begin(), f.end());
-  r.feed(all.data(), all.size());
-  CHECK_EQ(got.size(), 1u);
-  CHECK(got[0] == (Bytes{9, 9}));
-}
-
-TEST(frame_reader_max_len_and_reset) {
-  std::vector<uint16_t> lens;
-  Bytes big(255, 0xAB);
-  FrameReader r([&](uint16_t len, const uint8_t *) { lens.push_back(len); });
-  const Bytes f = mk(big);
-  Bytes half(f.begin(), f.begin() + 10);
-  r.feed(half.data(), half.size());  // неполный кадр
-  CHECK(lens.empty());
-  r.reset();                             // выбросить накопленное
-  r.feed(f.data() + 10, f.size() - 10);  // остаток без ':' — мусор, кадра нет
-  CHECK(lens.empty());
-  r.feed(f.data(), f.size());
-  CHECK_EQ(lens.size(), 1u);
-  CHECK_EQ(lens[0], 255);
-}
+}  // namespace test
+}  // namespace cpm

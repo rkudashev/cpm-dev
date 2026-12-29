@@ -7,39 +7,57 @@
 namespace cpm {
 
 const char *toString(Error e) {
+  const char *result = "?";
   switch (e) {
     case Error::None:
-      return "None";
+      result = "None";
+      break;
     case Error::Timeout:
-      return "Timeout";
+      result = "Timeout";
+      break;
     case Error::SendFailed:
-      return "SendFailed";
+      result = "SendFailed";
+      break;
     case Error::PortClosed:
-      return "PortClosed";
+      result = "PortClosed";
+      break;
     case Error::OpenFailed:
-      return "OpenFailed";
+      result = "OpenFailed";
+      break;
     case Error::Cancelled:
-      return "Cancelled";
+      result = "Cancelled";
+      break;
     case Error::PoolExhausted:
-      return "PoolExhausted";
+      result = "PoolExhausted";
+      break;
     case Error::Busy:
-      return "Busy";
+      result = "Busy";
+      break;
     case Error::HandshakeFailed:
-      return "HandshakeFailed";
+      result = "HandshakeFailed";
+      break;
     case Error::NotStarted:
-      return "NotStarted";
+      result = "NotStarted";
+      break;
     case Error::InvalidArgument:
-      return "InvalidArgument";
+      result = "InvalidArgument";
+      break;
     case Error::Aborted:
-      return "Aborted";
+      result = "Aborted";
+      break;
     case Error::NoData:
-      return "NoData";
+      result = "NoData";
+      break;
     case Error::BadReply:
-      return "BadReply";
+      result = "BadReply";
+      break;
     case Error::LimitExceeded:
-      return "LimitExceeded";
+      result = "LimitExceeded";
+      break;
+    default:
+      break;  // все значения перечисления перечислены выше
   }
-  return "?";
+  return result;
 }
 
 }  // namespace cpm

@@ -4,9 +4,6 @@
 // Формы кадров сверяются с записями трафика оригинальной DLL
 // (I7565CPM_reconstructed/test/test_runs/*/log.dev.log).
 
-#include <array>
-#include <variant>
-
 #include "cpm/Link.hpp"
 
 #include "FakePort.hpp"
@@ -14,11 +11,19 @@
 
 using cpm::Bytes;
 using cpm::Cmd;
+using cpm::DataView;
 using cpm::Error;
-using cpm::Event;
+using cpm::EventKind;
 using cpm::IdKind;
 using cpm::Link;
+using cpm::LinkOptions;
 using cpm::Request;
+using cpm::test::EventLog;
+using cpm::test::FakeClock;
+using cpm::test::FakeDevice;
+using cpm::test::FakePort;
+using cpm::test::TestCase;
+using cpm::test::TestContext;
 using namespace cpm::test;
 
 namespace {
@@ -43,8 +48,8 @@ struct Rig {
   }
 
   // poll() библиотеки, затем ответ устройства, затем +1 мс.
-  void spin(size_t n = 1) {
-    for (size_t i = 0; i < n; i++) {
+  void spin(std::size_t n = 1) {
+    for (std::size_t i = 0; i < n; i++) {
       link.poll();
       dev.step();
       clock.ms++;
@@ -52,484 +57,564 @@ struct Rig {
   }
 
   // Крутить, пока запрос не готов (не больше max оборотов).
-  Request &settle(Request &r, size_t max = 50) {
-    while (!r.ready() && max-- > 0)
+  Request &settle(Request &r, std::size_t max = 50) {
+    std::size_t turns = 0;
+    while (!r.ready() && turns < max) {
       spin();
+      turns++;
+    }
     return r;
   }
 };
 
-}  // namespace
-
 // --- исходящие кадры -------------------------------------------------------
 
-TEST(link_send_builds_command_and_cancel_frames) {
+void linkSendBuildsCommandAndCancelFrames(TestContext &t) {
   Rig g;
-  Request &r = g.link.send(Cmd::SdoRead, IdKind::Node, 5, Bytes{0x00, 0x0A, 0x01});
-  CHECK(!r.ready());
-  CHECK_EQ(g.link.pendingCount(), 1u);
+  Bytes params = bytes({0x00, 0x0A, 0x01});
+  Request &r = g.link.send(Cmd::SdoRead, IdKind::Node, 5, DataView(params));
+  check(t, !r.ready(), "запрос в полёте");
+  checkEq<std::size_t>(t, g.link.pendingCount(), 1, "один в полёте");
   g.dev.step();
-  const Bytes *cmd = g.dev.last(0x10);
-  CHECK(cmd != nullptr);
-  CHECK(*cmd == (Bytes{0x10, 0x05, 0x00, 0x0A, 0x01}));  // ": 05 10 05 00 0A 01"
-  CHECK_EQ(g.dev.cancels.size(), 1u);
-  CHECK(g.dev.cancels[0] == (Bytes{0x60, 0x10, 0x05}));  // ": 03 60 10 05"
+  check(t, g.dev.last(0x10) != nullptr && *g.dev.last(0x10) == bytes({0x10, 0x05, 0x00, 0x0A, 0x01}), ": 05 10 05 00 0A 01");
+  checkEq<std::size_t>(t, g.dev.cancels.size(), 1, "один кадр отмены");
+  check(t, g.dev.cancels[0] == bytes({0x60, 0x10, 0x05}), ": 03 60 10 05");
 }
 
-TEST(link_cob_class_frames_are_16bit) {
+void linkCobClassFramesAre16Bit(TestContext &t) {
   Rig g;
-  g.link.send(Cmd::PdoEventTimer, IdKind::Cob, 0x0186, Bytes{0x0A, 0x00});
+  g.link.send(Cmd::PdoEventTimer, IdKind::Cob, 0x0186, DataView(bytes({0x0A, 0x00})));
   g.dev.step();
-  const Bytes *cmd = g.dev.last(0x36);
-  CHECK(cmd != nullptr);
-  CHECK(*cmd == (Bytes{0x36, 0x86, 0x01, 0x0A, 0x00}));  // ": 05 36 86 01 0A 00"
-  CHECK_EQ(g.dev.cancels.size(), 1u);
-  CHECK(g.dev.cancels[0] == (Bytes{0x60, 0x36, 0x86, 0x01}));  // ": 04 60 36 86 01"
+  check(t, g.dev.last(0x36) != nullptr && *g.dev.last(0x36) == bytes({0x36, 0x86, 0x01, 0x0A, 0x00}), ": 05 36 86 01 0A 00");
+  checkEq<std::size_t>(t, g.dev.cancels.size(), 1, "один кадр отмены");
+  check(t, g.dev.cancels[0] == bytes({0x60, 0x36, 0x86, 0x01}), ": 04 60 36 86 01");
 }
 
-TEST(link_cancel_frame_form_follows_class) {
+void linkCancelFrameFormFollowsClass(TestContext &t) {
   Bytes f;
   // DynamicPDO 0x33: в кадре команды node-id, отмена — по COB-ID (4 байта).
-  CHECK(cpm::Link::buildCancelFrame(f, 0x33, IdKind::Node, 0x0386));
-  CHECK(f == (Bytes{0x3A, 4, 0x60, 0x33, 0x86, 0x03}));
-  CHECK(cpm::Link::buildCancelFrame(f, 0x0E, IdKind::Node, 7));
-  CHECK(f == (Bytes{0x3A, 3, 0x60, 0x0E, 0x07}));
-  CHECK(!cpm::Link::buildCancelFrame(f, 0x3A, IdKind::Cob, 0x180));  // нет кадра отмены
+  check(t, Link::buildCancelFrame(f, 0x33, IdKind::Node, 0x0386), "0x33: кадр отмены есть");
+  check(t, f == bytes({0x3A, 4, 0x60, 0x33, 0x86, 0x03}), "0x33: отмена по COB-ID");
+  check(t, Link::buildCancelFrame(f, 0x0E, IdKind::Node, 7), "0x0E: кадр отмены есть");
+  check(t, f == bytes({0x3A, 3, 0x60, 0x0E, 0x07}), "0x0E: отмена по node-id");
+  check(t, !Link::buildCancelFrame(f, 0x3A, IdKind::Cob, 0x180), "0x3A: кадра отмены нет");
 }
 
-TEST(link_no_cancel_frame_for_classes_without_one) {
+void linkNoCancelFrameForClassesWithoutOne(TestContext &t) {
   Rig g;
-  g.link.send(Cmd::PdoInhibitTime, IdKind::Cob, 0x180, Bytes{0x14, 0x00});
+  g.link.send(Cmd::PdoInhibitTime, IdKind::Cob, 0x180, DataView(bytes({0x14, 0x00})));
   g.link.send(Cmd::MasterSendBootup, IdKind::None, 0);
   g.dev.step();
-  CHECK(g.dev.cancels.empty());  // 0x3A и 0x49: у оригинала нет кадра отмены
+  check(t, g.dev.cancels.empty(), "0x3A и 0x49: у оригинала нет кадра отмены");
 }
 
-TEST(link_option_cancel_after_send_off) {
+void linkOptionCancelAfterSendOff(TestContext &t) {
   FakePort port;
   FakeClock clock;
   FakeDevice dev{port};
-  cpm::LinkOptions opt;
+  LinkOptions opt;
   opt.cancelAfterSend = false;
-  Link link{port, clock, 8, opt};
+  Link link{port, clock, opt};
   port.openFlag = true;
   link.send(Cmd::NmtGetState, IdKind::Node, 7);
   dev.step();
-  CHECK(dev.cancels.empty());
+  check(t, dev.cancels.empty(), "cancelAfterSend = false: отмена не шлётся");
 }
 
 // --- ответы ---------------------------------------------------------------
 
-TEST(link_status_ok_completes_request) {
+void linkStatusOkCompletesRequest(TestContext &t) {
   Rig g;
-  Request &r = g.settle(g.link.send(Cmd::NmtChangeState, IdKind::Node, 7, Bytes{1}));
-  CHECK(r.ready());
-  CHECK(r.ok());
-  CHECK_EQ(e(r.error()), e(Error::None));
-  CHECK_EQ(r.status(), 0);
-  CHECK_EQ(g.link.pendingCount(), 0u);
+  Request &r = g.settle(g.link.send(Cmd::NmtChangeState, IdKind::Node, 7, DataView(bytes({1}))));
+  check(t, r.ready(), "запрос готов");
+  check(t, r.ok(), "успех");
+  checkEq<int>(t, e(r.error()), e(Error::None), "нет ошибки");
+  checkEq<int>(t, r.status(), 0, "статус 0");
+  checkEq<std::size_t>(t, g.link.pendingCount(), 0, "ничего в полёте");
 }
 
-TEST(link_device_status_is_returned) {
+void linkDeviceStatusIsReturned(TestContext &t) {
   Rig g;
   g.dev.setStatus(0x0A, 9);  // статус устройства, например «узел не отвечает»
-  Request &r = g.settle(g.link.send(Cmd::AddNode, IdKind::Node, 7, Bytes{2, 0, 0, 0, 0}));
-  CHECK(r.ready());
-  CHECK(!r.ok());
-  CHECK_EQ(e(r.error()), e(Error::None));  // не ошибка библиотеки — слово устройства
-  CHECK_EQ(r.status(), 9);
+  Request &r = g.settle(g.link.send(Cmd::AddNode, IdKind::Node, 7, DataView(bytes({2, 0, 0, 0, 0}))));
+  check(t, r.ready(), "запрос готов");
+  check(t, !r.ok(), "не успех");
+  checkEq<int>(t, e(r.error()), e(Error::None), "не ошибка библиотеки — слово устройства");
+  checkEq<int>(t, r.status(), 9, "статус устройства");
 }
 
-TEST(link_processing_status_keeps_waiting_and_cancels) {
+void linkProcessingStatusKeepsWaitingAndCancels(TestContext &t) {
   Rig g;
   g.dev.setStatus(0x0A, 0x28);  // '(' — выполняется
-  Request &r = g.link.send(Cmd::AddNode, IdKind::Node, 7, Bytes{2, 0, 0, 0, 0});
+  Request &r = g.link.send(Cmd::AddNode, IdKind::Node, 7, DataView(bytes({2, 0, 0, 0, 0})));
   g.spin(2);  // spin 1: устройство отвечает '('; spin 2: библиотека читает и шлёт отмену
-  CHECK(!r.ready());
-  CHECK_EQ(g.dev.cancels.size(), 2u);       // после отправки + на '('
-  g.port.feed(statusFrame(0x0A, 7, 0x28));  // устройство всё ещё выполняет
+  check(t, !r.ready(), "'(' не завершает запрос");
+  checkEq<std::size_t>(t, g.dev.cancels.size(), 2, "после отправки + на '('");
+  g.port.feed(DataView(statusFrame(0x0A, 7, 0x28)));  // устройство всё ещё выполняет
   g.spin(1);
-  CHECK(!r.ready());
-  CHECK_EQ(g.dev.cancels.size(), 3u);
-  g.port.feed(statusFrame(0x0A, 7, 0x00));  // готово
+  check(t, !r.ready(), "всё ещё выполняется");
+  checkEq<std::size_t>(t, g.dev.cancels.size(), 3, "отмена на второй '('");
+  g.port.feed(DataView(statusFrame(0x0A, 7, 0x00)));  // готово
   g.spin(1);
-  CHECK(r.ready());
-  CHECK(r.ok());
-  CHECK_EQ(g.dev.cancels.size(), 3u);
+  check(t, r.ready(), "готово");
+  check(t, r.ok(), "успех");
+  checkEq<std::size_t>(t, g.dev.cancels.size(), 3, "на финальный статус отмена не шлётся");
 }
 
-TEST(link_timeout) {
+void linkTimeout(TestContext &t) {
   Rig g;
   Request &r = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
   g.dev.answer = false;
   g.clock.ms = 999;
   g.spin(1);
-  CHECK(!r.ready());
+  check(t, !r.ready(), "до таймаута запрос в полёте");
   g.clock.ms = 1000;
   g.spin(1);
-  CHECK(r.ready());
-  CHECK_EQ(e(r.error()), e(Error::Timeout));
-  CHECK_EQ(g.link.pendingCount(), 0u);
+  check(t, r.ready(), "по таймауту запрос завершён");
+  checkEq<int>(t, e(r.error()), e(Error::Timeout), "Timeout");
+  checkEq<std::size_t>(t, g.link.pendingCount(), 0, "ничего в полёте");
 }
 
-TEST(link_matches_concurrent_requests_by_id) {
+void linkMatchesConcurrentRequestsById(TestContext &t) {
   Rig g;
   g.dev.answer = false;
   Request &a = g.link.send(Cmd::NmtGetState, IdKind::Node, 3);
   Request &b = g.link.send(Cmd::NmtGetState, IdKind::Node, 9);
-  g.port.feed(dataFrame(0x0F, 9, Bytes{5}));  // сначала отвечает узел 9
+  g.port.feed(DataView(dataFrame(0x0F, 9, DataView(bytes({5})))));  // сначала отвечает узел 9
   g.link.poll();
-  CHECK(!a.ready());
-  CHECK(b.ready());
-  CHECK(b.ok());
-  CHECK_EQ(b.data().size(), 1u);
-  CHECK_EQ(b.data()[0], 5);
-  g.port.feed(dataFrame(0x0F, 3, Bytes{4}));
+  check(t, !a.ready(), "узел 3 ещё ждёт");
+  check(t, b.ready(), "узел 9 получил ответ");
+  check(t, b.ok(), "успех");
+  checkEq<std::size_t>(t, b.data().size(), 1, "1 байт данных");
+  check(t, !b.data().empty() && b.data()[0] == 5, "данные узла 9");
+  g.port.feed(DataView(dataFrame(0x0F, 3, DataView(bytes({4})))));
   g.link.poll();
-  CHECK(a.ready());
-  CHECK_EQ(a.data()[0], 4);
+  check(t, a.ready(), "узел 3 получил ответ");
+  check(t, !a.data().empty() && a.data()[0] == 4, "данные узла 3");
 }
 
-TEST(link_unmatched_reply_is_dropped) {
+void linkUnmatchedReplyIsDropped(TestContext &t) {
   Rig g;
   g.dev.answer = false;
   Request &a = g.link.send(Cmd::NmtGetState, IdKind::Node, 3);
   g.link.send(Cmd::NmtGetState, IdKind::Node, 9);
-  g.port.feed(dataFrame(0x0F, 5, Bytes{1}));  // два запроса класса, id ни одному не подходит
+  g.port.feed(DataView(dataFrame(0x0F, 5, DataView(bytes({1})))));  // два запроса класса, id ни одному не подходит
   g.link.poll();
-  CHECK(!a.ready());
-  CHECK_EQ(g.link.pendingCount(), 2u);
+  check(t, !a.ready(), "чужой ответ отброшен");
+  checkEq<std::size_t>(t, g.link.pendingCount(), 2, "оба в полёте");
 }
 
-TEST(link_single_request_matches_any_id) {
+void linkSingleRequestMatchesAnyId(TestContext &t) {
   Rig g;
   // Класс 0x05 уходит без id, устройство отвечает с id = node-id мастера.
   Request &r = g.link.send(Cmd::GetFirmwareVersion, IdKind::None, 0);
-  g.port.feed(dataFrame(0x05, 0, Bytes{0x01, 0x02}));
+  g.port.feed(DataView(dataFrame(0x05, 0, DataView(bytes({0x01, 0x02})))));
   g.link.poll();
-  CHECK(r.ready());
-  CHECK(r.ok());
-  CHECK(r.data() == (Bytes{0x01, 0x02}));
+  check(t, r.ready(), "готово");
+  check(t, r.ok(), "успех");
+  check(t, r.data() == DataView(bytes({0x01, 0x02})), "данные ответа");
 }
 
-TEST(link_cob_data_frame_has_4byte_header) {
+void linkCobDataFrameHas4ByteHeader(TestContext &t) {
   Rig g;
-  g.dev.on(0x31, [](const Bytes &) { return std::vector<Bytes>{dataPayload(0x31, 0x0205, Bytes{0xDE, 0xAD})}; });
-  Request &r = g.settle(g.link.send(Cmd::PdoRemote, IdKind::Cob, 0x0205, Bytes{0x00}));
-  CHECK(r.ready());
-  CHECK(r.ok());
-  CHECK(r.data() == (Bytes{0xDE, 0xAD}));
+  Bytes reply = dataPayload(0x31, 0x0205, DataView(bytes({0xDE, 0xAD})));
+  g.dev.on(0x31, &replyBytes, &reply);
+  Request &r = g.settle(g.link.send(Cmd::PdoRemote, IdKind::Cob, 0x0205, DataView(bytes({0x00}))));
+  check(t, r.ready(), "готово");
+  check(t, r.ok(), "успех");
+  check(t, r.data() == DataView(bytes({0xDE, 0xAD})), "4-байтный заголовок отрезан");
 }
 
-TEST(link_short_reply_is_bad_reply) {
+void linkShortReplyIsBadReply(TestContext &t) {
   Rig g;
   g.dev.answer = false;
-  Request &r = g.link.send(Cmd::PdoRemote, IdKind::Cob, 0x0205, Bytes{0x00});
-  g.port.feed(frame(Bytes{0x31, 0x05, 0x02}));  // короче 4-байтного заголовка
+  Request &r = g.link.send(Cmd::PdoRemote, IdKind::Cob, 0x0205, DataView(bytes({0x00})));
+  g.port.feed(DataView(frameOf(DataView(bytes({0x31, 0x05, 0x02})))));  // короче 4-байтного заголовка
   g.link.poll();
-  CHECK(r.ready());
-  CHECK_EQ(e(r.error()), e(Error::BadReply));
+  check(t, r.ready(), "готово");
+  checkEq<int>(t, e(r.error()), e(Error::BadReply), "BadReply");
 }
 
 // --- SDO ------------------------------------------------------------------
 
-TEST(link_sdo_read_trims_header) {
+void linkSdoReadTrimsHeader(TestContext &t) {
   Rig g;
   // ": 0B 10 05 FF 43 0A 00 01 11 22 33 44" — expedited-ответ
-  g.dev.on(0x10, [](const Bytes &) {
-    return std::vector<Bytes>{Bytes{0x10, 0x05, 0xFF, 0x43, 0x0A, 0x00, 0x01, 0x11, 0x22, 0x33, 0x44}};
-  });
-  Request &r = g.settle(g.link.send(Cmd::SdoRead, IdKind::Node, 5, Bytes{0x00, 0x0A, 0x01}));
-  CHECK(r.ready());
-  CHECK(r.ok());
-  CHECK(r.data() == (Bytes{0x11, 0x22, 0x33, 0x44}));
+  Bytes reply = bytes({0x10, 0x05, 0xFF, 0x43, 0x0A, 0x00, 0x01, 0x11, 0x22, 0x33, 0x44});
+  g.dev.on(0x10, &replyBytes, &reply);
+  Request &r = g.settle(g.link.send(Cmd::SdoRead, IdKind::Node, 5, DataView(bytes({0x00, 0x0A, 0x01}))));
+  check(t, r.ready(), "готово");
+  check(t, r.ok(), "успех");
+  check(t, r.data() == DataView(bytes({0x11, 0x22, 0x33, 0x44})), "заголовок SDO отрезан");
 }
 
-TEST(link_sdo_abort) {
+void linkSdoAbort(TestContext &t) {
   Rig g;
-  g.dev.on(0x10, [](const Bytes &) {
-    return std::vector<Bytes>{Bytes{0x10, 0x05, 0x80, 0x80, 0x20, 0x00, 0x01, 0x00, 0x00, 0x09, 0x06}};
-  });
-  Request &r = g.settle(g.link.send(Cmd::SdoRead, IdKind::Node, 5, Bytes{0x00, 0x20, 0x01}));
-  CHECK(r.ready());
-  CHECK(!r.ok());
-  CHECK_EQ(e(r.error()), e(Error::Aborted));
-  CHECK(r.data() == (Bytes{0x00, 0x00, 0x09, 0x06}));
+  Bytes reply = bytes({0x10, 0x05, 0x80, 0x80, 0x20, 0x00, 0x01, 0x00, 0x00, 0x09, 0x06});
+  g.dev.on(0x10, &replyBytes, &reply);
+  Request &r = g.settle(g.link.send(Cmd::SdoRead, IdKind::Node, 5, DataView(bytes({0x00, 0x20, 0x01}))));
+  check(t, r.ready(), "готово");
+  check(t, !r.ok(), "не успех");
+  checkEq<int>(t, e(r.error()), e(Error::Aborted), "Aborted");
+  check(t, r.data() == DataView(bytes({0x00, 0x00, 0x09, 0x06})), "код abort");
 }
 
-TEST(link_sdo_write_ack_and_abort) {
+void linkSdoWriteAckAndAbort(TestContext &t) {
   Rig g;
-  g.dev.on(0x11, [](const Bytes &) { return std::vector<Bytes>{Bytes{0x11, 0x05, 0xFF, 0x60, 0x10, 0x10, 0x03}}; });
-  Request &ok = g.settle(g.link.send(Cmd::SdoWrite, IdKind::Node, 5, Bytes{0x10, 0x10, 0x03, 0x00, 0x00}));
-  CHECK(ok.ready());
-  CHECK(ok.ok());
-  CHECK(ok.data().empty());
+  Bytes ack = bytes({0x11, 0x05, 0xFF, 0x60, 0x10, 0x10, 0x03});
+  g.dev.on(0x11, &replyBytes, &ack);
+  Bytes params = bytes({0x10, 0x10, 0x03, 0x00, 0x00});
+  Request &ok = g.settle(g.link.send(Cmd::SdoWrite, IdKind::Node, 5, DataView(params)));
+  check(t, ok.ready(), "готово");
+  check(t, ok.ok(), "успех");
+  check(t, ok.data().empty(), "тело ответа на запись не возвращается");
 
-  g.dev.on(0x11, [](const Bytes &) {
-    return std::vector<Bytes>{Bytes{0x11, 0x05, 0x80, 0x80, 0x10, 0x10, 0x03, 0x00, 0x00, 0x09, 0x06}};
-  });
-  Request &ab = g.settle(g.link.send(Cmd::SdoWrite, IdKind::Node, 5, Bytes{0x10, 0x10, 0x03, 0x00, 0x00}));
-  CHECK_EQ(e(ab.error()), e(Error::Aborted));
+  Bytes abort = bytes({0x11, 0x05, 0x80, 0x80, 0x10, 0x10, 0x03, 0x00, 0x00, 0x09, 0x06});
+  g.dev.on(0x11, &replyBytes, &abort);
+  Request &ab = g.settle(g.link.send(Cmd::SdoWrite, IdKind::Node, 5, DataView(params)));
+  checkEq<int>(t, e(ab.error()), e(Error::Aborted), "Aborted");
 }
 
-// Сегментированное чтение 3000 байт: по 240 байт данных в сегменте, как в log.dev.log seg_read
+// Сегментированное чтение: по 240 байт данных в сегменте, как в log.dev.log seg_read
 // (заголовок 11 байт + 240 = 251 = LEN 0xFB реального устройства).
-TEST(link_sdo_segmented_read) {
+struct SegSource {
+  std::uint32_t total = 0;
+  std::size_t offset = 0;
+  cpm::FixedArray<std::uint8_t, 4096> expected;
+};
+
+// Один сегмент: [0x10][node][x]['A'|0][ih][il][sub][total32][данные]
+void emitNextSegment(FakePort &port, DataView, void *ctx) {
+  SegSource &s = *static_cast<SegSource *>(ctx);
+  if (s.offset < s.total) {
+    Bytes p = bytes({0x10, 0x05, 0xFF, static_cast<std::uint8_t>(s.offset == 0 ? 0x41 : 0x00), 0x21, 0x00, 0x02});
+    cpm::putLe32(p, s.total);
+    const std::size_t left = s.total - s.offset;
+    const std::size_t n = left < 240 ? left : 240;
+    for (std::size_t i = 0; i < n; i++) {
+      p.push_back(s.expected[s.offset + i]);
+    }
+    s.offset += n;
+    const Bytes reply = frameOf(DataView(p));
+    port.feed(DataView(reply));
+  }
+}
+
+void fillExpected(SegSource &s, std::uint32_t total) {
+  s.total = total;
+  s.offset = 0;
+  s.expected.clear();
+  for (std::uint32_t i = 0; i < total; i++) {
+    s.expected.push_back(static_cast<std::uint8_t>(i * 7u));
+  }
+}
+
+void linkSdoSegmentedRead(TestContext &t) {
   Rig g;
-  const uint32_t total = 3000;
-  const size_t kSegData = 240;
-  size_t offset = 0;
-  Bytes expected(total);
-  for (uint32_t i = 0; i < total; i++)
-    expected[i] = static_cast<uint8_t>(i * 7);
-  // Один сегмент: [0x10][node][x]['A'|0][ih][il][sub][total32][данные]
-  const auto nextSeg = [&]() -> Bytes {
-    if (offset >= total)
-      return Bytes();
-    Bytes p{0x10, 0x05, 0xFF, offset == 0 ? static_cast<uint8_t>('A') : uint8_t{0x00}, 0x21, 0x00, 0x02};
-    cpm::putLe32(p, total);
-    const size_t n = total - offset < kSegData ? total - offset : kSegData;
-    p.insert(p.end(), expected.begin() + static_cast<std::ptrdiff_t>(offset),
-             expected.begin() + static_cast<std::ptrdiff_t>(offset + n));
-    offset += n;
-    return p;
-  };
-  g.dev.on(0x10, [&](const Bytes &) -> std::vector<Bytes> { return {nextSeg()}; });
-  g.dev.onSegNext([&](const Bytes &) -> std::vector<Bytes> {
-    const Bytes p = nextSeg();
-    return p.empty() ? std::vector<Bytes>() : std::vector<Bytes>{p};
-  });
-  Request &r = g.link.send(Cmd::SdoRead, IdKind::Node, 5, Bytes{0x00, 0x21, 0x02});
-  size_t turns = 0;
-  while (!r.ready() && turns++ < 100)
+  SegSource s;
+  fillExpected(s, 3000);
+  g.dev.on(0x10, &emitNextSegment, &s);
+  g.dev.onSegNext(&emitNextSegment, &s);
+  Request &r = g.link.send(Cmd::SdoRead, IdKind::Node, 5, DataView(bytes({0x00, 0x21, 0x02})));
+  std::size_t turns = 0;
+  while (!r.ready() && turns < 100) {
     g.spin();
-  CHECK(r.ready());
-  CHECK(r.ok());
-  CHECK(r.data() == expected);
-  CHECK_EQ(g.dev.segNexts.size(), (total + kSegData - 1) / kSegData - 1);  // по запросу на каждый сегмент, кроме последнего
-  CHECK(g.dev.segNexts[0] == (Bytes{0x22, 0x05}));
+    turns++;
+  }
+  check(t, r.ready(), "готово");
+  check(t, r.ok(), "успех");
+  check(t, r.data() == DataView(s.expected), "сегменты собраны в один блок");
+  // по запросу на каждый сегмент, кроме последнего
+  checkEq<std::size_t>(t, g.dev.segNexts.size(), (3000 + 240 - 1) / 240 - 1, "число запросов следующего сегмента");
+  check(t, !g.dev.segNexts.empty() && g.dev.segNexts[0] == bytes({0x22, 0x05}), ": 02 22 05");
 }
 
-TEST(link_sdo_segmented_limit) {
+void linkSdoSegmentedLimit(TestContext &t) {
   Rig g;
-  g.dev.on(0x10, [](const Bytes &) {
-    Bytes p{0x10, 0x05, 0xFF, 'A', 0x21, 0x00, 0x02, 0x01, 0x00, 0x00, 0x01};  // total = 16 МиБ + 1
-    return std::vector<Bytes>{p};
-  });
+  Bytes reply = bytes({0x10, 0x05, 0xFF, 0x41, 0x21, 0x00, 0x02, 0x01, 0x00, 0x00, 0x01});  // total = 16 МиБ + 1
+  g.dev.on(0x10, &replyBytes, &reply);
   Request &r = g.settle(g.link.send(Cmd::SdoRead, IdKind::Node, 5));
-  CHECK_EQ(e(r.error()), e(Error::LimitExceeded));
+  checkEq<int>(t, e(r.error()), e(Error::LimitExceeded), "LimitExceeded");
 }
 
-TEST(link_sdo_segment_overflow_is_bad_reply) {
+void linkSdoSegmentOverflowIsBadReply(TestContext &t) {
   Rig g;
-  g.dev.on(0x10, [](const Bytes &) {
-    Bytes p{0x10, 0x05, 0xFF, 'A', 0x21, 0x00, 0x02, 0x02, 0x00, 0x00, 0x00, 1, 2, 3};  // total = 2, данных 3
-    return std::vector<Bytes>{p};
-  });
+  Bytes reply = bytes({0x10, 0x05, 0xFF, 0x41, 0x21, 0x00, 0x02, 0x02, 0x00, 0x00, 0x00, 1, 2, 3});  // total = 2, данных 3
+  g.dev.on(0x10, &replyBytes, &reply);
   Request &r = g.settle(g.link.send(Cmd::SdoRead, IdKind::Node, 5));
-  CHECK_EQ(e(r.error()), e(Error::BadReply));
+  checkEq<int>(t, e(r.error()), e(Error::BadReply), "BadReply");
 }
 
 // --- PDO / EMCY: флаг «данных нет» ---------------------------------------
 
-TEST(link_pdo_last_data_and_no_data) {
+void linkPdoLastDataAndNoData(TestContext &t) {
   Rig g;
-  g.dev.on(0x38, [](const Bytes &) { return std::vector<Bytes>{dataPayload(0x38, 0x0205, Bytes{0xFF})}; });
-  Request &empty = g.settle(g.link.send(Cmd::GetPdoLastData, IdKind::Cob, 0x0205));
-  CHECK_EQ(e(empty.error()), e(Error::NoData));
-  CHECK(empty.data().empty());
+  Bytes empty = dataPayload(0x38, 0x0205, DataView(bytes({0xFF})));
+  g.dev.on(0x38, &replyBytes, &empty);
+  Request &none = g.settle(g.link.send(Cmd::GetPdoLastData, IdKind::Cob, 0x0205));
+  checkEq<int>(t, e(none.error()), e(Error::NoData), "NoData");
+  check(t, none.data().empty(), "данных нет");
 
-  g.dev.on(0x38, [](const Bytes &) { return std::vector<Bytes>{dataPayload(0x38, 0x0205, Bytes{0x01, 0xDE, 0xAD})}; });
-  Request &full = g.settle(g.link.send(Cmd::GetPdoLastData, IdKind::Cob, 0x0205));
-  CHECK(full.ok());
-  CHECK(full.data() == (Bytes{0xDE, 0xAD}));  // флаг IsNew снят
+  Bytes full = dataPayload(0x38, 0x0205, DataView(bytes({0x01, 0xDE, 0xAD})));
+  g.dev.on(0x38, &replyBytes, &full);
+  Request &r = g.settle(g.link.send(Cmd::GetPdoLastData, IdKind::Cob, 0x0205));
+  check(t, r.ok(), "успех");
+  check(t, r.data() == DataView(bytes({0xDE, 0xAD})), "флаг IsNew снят");
 }
 
-TEST(link_emcy_last_and_no_data) {
+void linkEmcyLastAndNoData(TestContext &t) {
   Rig g;
-  g.dev.on(0x1B, [](const Bytes &) { return std::vector<Bytes>{Bytes{0x1B, 0x05, 0x00, 0xFF}}; });
-  Request &empty = g.settle(g.link.send(Cmd::ReadLastEmcy, IdKind::Node, 5));
-  CHECK_EQ(e(empty.error()), e(Error::NoData));
+  Bytes empty = bytes({0x1B, 0x05, 0x00, 0xFF});
+  g.dev.on(0x1B, &replyBytes, &empty);
+  Request &none = g.settle(g.link.send(Cmd::ReadLastEmcy, IdKind::Node, 5));
+  checkEq<int>(t, e(none.error()), e(Error::NoData), "NoData");
 
-  g.dev.on(0x1B, [](const Bytes &) { return std::vector<Bytes>{Bytes{0x1B, 0x05, 0x00, 0x01, 1, 2, 3, 4, 5, 6, 7, 8}}; });
-  Request &full = g.settle(g.link.send(Cmd::ReadLastEmcy, IdKind::Node, 5));
-  CHECK(full.ok());
-  CHECK(full.data() == (Bytes{1, 2, 3, 4, 5, 6, 7, 8}));
+  Bytes full = bytes({0x1B, 0x05, 0x00, 0x01, 1, 2, 3, 4, 5, 6, 7, 8});
+  g.dev.on(0x1B, &replyBytes, &full);
+  Request &r = g.settle(g.link.send(Cmd::ReadLastEmcy, IdKind::Node, 5));
+  check(t, r.ok(), "успех");
+  check(t, r.data() == DataView(bytes({1, 2, 3, 4, 5, 6, 7, 8})), "8 байт EMCY");
 }
 
 // --- события 0x40 ----------------------------------------------------------
 
-TEST(link_events_are_parsed) {
+void linkEventsAreParsed(TestContext &t) {
   Rig g;
-  std::vector<Event> events;
-  g.link.setEventSink([&](const Event &ev) { events.push_back(ev); });
-  g.port.feed(frame(Bytes{0x40, 0x00, 0x00, 0x40, 0x07}));
-  g.port.feed(frame(Bytes{0x40, 0x00, 0x00, 0x20, 0x01, 2, 3, 4, 5, 6, 7, 8, 3}));  // узел 1, 8 байт
-  g.port.feed(frame(Bytes{0x40, 0x00, 0x00, 0x10, 0x03, 0x02}));
-  g.port.feed(frame(Bytes{0x40, 0x00, 0x00, 0x08, 0x00, 0x05, 0x60, 0x01}));
-  g.port.feed(frame(Bytes{0x40, 0x00, 0x00, 0x04, 0x05, 0x00, 0x05, 0x60, 0x02, 0xAA}));
-  g.port.feed(frame(Bytes{0x40, 0x00, 0x00, 0x02, 0x85, 0x03}));
-  g.port.feed(frame(Bytes{0x40, 0x00, 0x00, 0x01, 0x05, 0x02, 0x03, 0xDE, 0xAD, 0xBE}));
-  const size_t n = g.link.poll();
-  CHECK_EQ(n, 7u);
-  CHECK_EQ(events.size(), 7u);
-
-  const auto &boot = std::get<cpm::BootUpEvent>(events[0]);
-  CHECK_EQ(boot.node.value, 7);
-  const auto &emcy = std::get<cpm::EmcyEvent>(events[1]);
-  CHECK_EQ(emcy.node.value, 1);
-  CHECK(emcy.data == (std::array<uint8_t, 8>{2, 3, 4, 5, 6, 7, 8, 3}));
-  const auto &nmt = std::get<cpm::NmtErrorEvent>(events[2]);
-  CHECK_EQ(nmt.node.value, 3);
-  CHECK_EQ(nmt.mode, 2);
-  const auto &rd = std::get<cpm::SdoReadEvent>(events[3]);
-  CHECK_EQ(rd.index, 0x6005);
-  CHECK_EQ(rd.sub, 1);
-  const auto &wr = std::get<cpm::SdoWriteEvent>(events[4]);
-  CHECK_EQ(wr.index, 0x6005);
-  CHECK_EQ(wr.sub, 2);
-  CHECK(wr.data == (Bytes{0xAA}));
-  CHECK_EQ(std::get<cpm::RemotePdoEvent>(events[5]).cobId.value, 0x0385);
-  const auto &rx = std::get<cpm::RxPdoEvent>(events[6]);
-  CHECK_EQ(rx.cobId.value, 0x0205);
-  CHECK(rx.data == (Bytes{0xDE, 0xAD, 0xBE}));
+  EventLog log;
+  g.link.setEventSink(&collectEvent, &log);
+  g.port.feed(DataView(frameOf(DataView(bytes({0x40, 0x00, 0x00, 0x40, 0x07})))));
+  g.port.feed(DataView(frameOf(DataView(bytes({0x40, 0x00, 0x00, 0x20, 0x01, 2, 3, 4, 5, 6, 7, 8, 3})))));  // узел 1, 8 байт
+  g.port.feed(DataView(frameOf(DataView(bytes({0x40, 0x00, 0x00, 0x10, 0x03, 0x02})))));
+  g.port.feed(DataView(frameOf(DataView(bytes({0x40, 0x00, 0x00, 0x08, 0x00, 0x05, 0x60, 0x01})))));
+  g.port.feed(DataView(frameOf(DataView(bytes({0x40, 0x00, 0x00, 0x04, 0x05, 0x00, 0x05, 0x60, 0x02, 0xAA})))));
+  g.port.feed(DataView(frameOf(DataView(bytes({0x40, 0x00, 0x00, 0x02, 0x85, 0x03})))));
+  g.port.feed(DataView(frameOf(DataView(bytes({0x40, 0x00, 0x00, 0x01, 0x05, 0x02, 0x03, 0xDE, 0xAD, 0xBE})))));
+  const std::size_t n = g.link.poll();
+  checkEq<std::size_t>(t, n, 7, "семь событий доставлено");
+  checkEq<std::size_t>(t, log.events.size(), 7, "семь событий принято");
+  if (log.events.size() == 7) {
+    check(t, log.events[0].kind == EventKind::BootUp, "0: BootUp");
+    checkEq<int>(t, log.events[0].node.value, 7, "0: узел 7");
+    check(t, log.events[1].kind == EventKind::Emcy, "1: Emcy");
+    checkEq<int>(t, log.events[1].node.value, 1, "1: узел 1");
+    check(t, log.events[1].data == bytes({2, 3, 4, 5, 6, 7, 8, 3}), "1: 8 байт EMCY");
+    check(t, log.events[2].kind == EventKind::NmtError, "2: NmtError");
+    checkEq<int>(t, log.events[2].node.value, 3, "2: узел 3");
+    checkEq<int>(t, log.events[2].mode, 2, "2: Heartbeat");
+    check(t, log.events[3].kind == EventKind::SdoRead, "3: SdoRead");
+    checkEq<int>(t, log.events[3].index, 0x6005, "3: индекс");
+    checkEq<int>(t, log.events[3].sub, 1, "3: сабиндекс");
+    check(t, log.events[4].kind == EventKind::SdoWrite, "4: SdoWrite");
+    checkEq<int>(t, log.events[4].index, 0x6005, "4: индекс");
+    checkEq<int>(t, log.events[4].sub, 2, "4: сабиндекс");
+    check(t, log.events[4].data == bytes({0xAA}), "4: данные");
+    check(t, log.events[5].kind == EventKind::RemotePdo, "5: RemotePdo");
+    checkEq<int>(t, log.events[5].cobId.value, 0x0385, "5: COB-ID");
+    check(t, log.events[6].kind == EventKind::RxPdo, "6: RxPdo");
+    checkEq<int>(t, log.events[6].cobId.value, 0x0205, "6: COB-ID");
+    check(t, log.events[6].data == bytes({0xDE, 0xAD, 0xBE}), "6: данные");
+  }
 }
 
-TEST(link_events_combined_mask_and_garbage_between_frames) {
+void linkEventsCombinedMaskAndGarbageBetweenFrames(TestContext &t) {
   Rig g;
-  std::vector<Event> events;
-  g.link.setEventSink([&](const Event &ev) { events.push_back(ev); });
+  EventLog log;
+  g.link.setEventSink(&collectEvent, &log);
   // маска 0x60 = BootUp + EMCY, поля подряд; вокруг — мусор
-  Bytes all{0x00, 0x0D};
-  const Bytes f = frame(Bytes{0x40, 0x00, 0x00, 0x60, 0x07, 0x02, 1, 2, 3, 4, 5, 6, 7, 8, 9});
-  all.insert(all.end(), f.begin(), f.end());
+  Bytes all = bytes({0x00, 0x0D});
+  append(all, DataView(frameOf(DataView(bytes({0x40, 0x00, 0x00, 0x60, 0x07, 0x02, 1, 2, 3, 4, 5, 6, 7, 8, 9})))));
   all.push_back(0x0A);
-  g.port.feed(all);
-  CHECK_EQ(g.link.poll(), 2u);
-  CHECK_EQ(events.size(), 2u);
-  CHECK_EQ(std::get<cpm::EmcyEvent>(events[1]).node.value, 2);
+  g.port.feed(DataView(all));
+  checkEq<std::size_t>(t, g.link.poll(), 2, "два события");
+  checkEq<std::size_t>(t, log.events.size(), 2, "два события приняты");
+  check(t, log.events.size() == 2 && log.events[1].kind == EventKind::Emcy && log.events[1].node.value == 2,
+        "EMCY от узла 2");
 }
 
 // --- keep-alive ------------------------------------------------------------
 
-TEST(link_keep_alive_period) {
+void linkKeepAlivePeriod(TestContext &t) {
   Rig g;
   g.link.setKeepAliveEnabled(true);
   g.clock.ms = 4;
   g.link.poll();
-  CHECK(g.dev.raw.empty());  // период ещё не истёк
+  g.dev.step();
+  check(t, g.dev.raw.empty(), "период ещё не истёк");
   g.clock.ms = 5;
   g.link.poll();
   g.dev.step();
-  CHECK_EQ(g.dev.raw.size(), 1u);
-  CHECK(g.dev.raw[0] == (Bytes{0x40}));  // ": 01 40"
+  checkEq<std::size_t>(t, g.dev.raw.size(), 1, "keep-alive отправлен");
+  check(t, !g.dev.raw.empty() && g.dev.raw[0] == bytes({0x40}), ": 01 40");
   g.clock.ms = 9;
   g.link.poll();
   g.dev.step();
-  CHECK_EQ(g.dev.raw.size(), 1u);
+  checkEq<std::size_t>(t, g.dev.raw.size(), 1, "раньше периода — не отправляется");
   g.link.setKeepAliveEnabled(false);
   g.clock.ms = 20;
   g.link.poll();
   g.dev.step();
-  CHECK_EQ(g.dev.raw.size(), 1u);
+  checkEq<std::size_t>(t, g.dev.raw.size(), 1, "выключен — не отправляется");
 }
 
 // --- пул, отказы, отмена ---------------------------------------------------
 
-TEST(link_pool_exhaustion_and_release) {
+void linkPoolExhaustionAndRelease(TestContext &t) {
   FakePort port;
   FakeClock clock;
-  Link link{port, clock, 2};
+  Link link{port, clock};
   port.openFlag = true;
-  Request &a = link.send(Cmd::NmtGetState, IdKind::Node, 1);
-  Request &b = link.send(Cmd::NmtGetState, IdKind::Node, 2);
-  Request &c = link.send(Cmd::NmtGetState, IdKind::Node, 3);
-  CHECK(!a.ready());
-  CHECK(!b.ready());
-  CHECK(c.ready());
-  CHECK_EQ(e(c.error()), e(Error::PoolExhausted));
-  a.release();  // Pending -> отменяется и освобождается
-  CHECK_EQ(e(a.state()), e(Request::State::Free));
-  CHECK_EQ(link.pendingCount(), 1u);
+  Request *first = nullptr;
+  for (std::size_t i = 0; i < cpm::kPoolSize; i++) {
+    first = &link.send(Cmd::NmtGetState, IdKind::Node, static_cast<std::uint16_t>(i + 1));
+  }
+  Request &extra = link.send(Cmd::NmtGetState, IdKind::Node, 99);
+  check(t, first != nullptr && !first->ready(), "запросы пула в полёте");
+  check(t, extra.ready(), "сверх ёмкости — сразу готов");
+  checkEq<int>(t, e(extra.error()), e(Error::PoolExhausted), "PoolExhausted");
+  first->release();  // Pending -> отменяется и освобождается
+  checkEq<int>(t, e(first->state()), e(Request::State::Free), "дескриптор свободен");
+  checkEq<std::size_t>(t, link.pendingCount(), cpm::kPoolSize - 1, "один освободился");
   Request &d = link.send(Cmd::NmtGetState, IdKind::Node, 4);
-  CHECK(!d.ready());
+  check(t, !d.ready(), "освободившийся дескриптор переиспользован");
 }
 
-TEST(link_port_closed_and_send_failure) {
+void linkPortClosedAndSendFailure(TestContext &t) {
   FakePort port;
   FakeClock clock;
   Link link{port, clock};
   Request &closed = link.send(Cmd::NmtGetState, IdKind::Node, 1);
-  CHECK_EQ(e(closed.error()), e(Error::PortClosed));
+  checkEq<int>(t, e(closed.error()), e(Error::PortClosed), "PortClosed");
   port.openFlag = true;
   port.failWrite = true;
   Request &failed = link.send(Cmd::NmtGetState, IdKind::Node, 1);
-  CHECK(failed.ready());
-  CHECK_EQ(e(failed.error()), e(Error::SendFailed));
-  CHECK_EQ(link.pendingCount(), 0u);
+  check(t, failed.ready(), "готов");
+  checkEq<int>(t, e(failed.error()), e(Error::SendFailed), "SendFailed");
+  checkEq<std::size_t>(t, link.pendingCount(), 0, "ничего в полёте");
 }
 
-TEST(link_param_limit) {
+void linkParamLimit(TestContext &t) {
   Rig g;
-  Request &r = g.link.send(Cmd::InstallPdoList, IdKind::Node, 7, Bytes(255, 0));
-  CHECK(r.ready());
-  CHECK_EQ(e(r.error()), e(Error::LimitExceeded));
+  Bytes big;
+  for (std::size_t i = 0; i < 255; i++) {
+    big.push_back(0);
+  }
+  Request &r = g.link.send(Cmd::InstallPdoList, IdKind::Node, 7, DataView(big));
+  check(t, r.ready(), "готов");
+  checkEq<int>(t, e(r.error()), e(Error::LimitExceeded), "LimitExceeded");
 }
 
-TEST(link_user_cancel) {
+void linkUserCancel(TestContext &t) {
   Rig g;
   g.dev.answer = false;
   Request &r = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
   g.dev.step();
-  CHECK_EQ(g.dev.cancels.size(), 1u);
+  checkEq<std::size_t>(t, g.dev.cancels.size(), 1, "отмена после команды");
   r.cancel();
-  CHECK(r.ready());
-  CHECK_EQ(e(r.error()), e(Error::Cancelled));
+  check(t, r.ready(), "готов");
+  checkEq<int>(t, e(r.error()), e(Error::Cancelled), "Cancelled");
   g.dev.step();
-  CHECK_EQ(g.dev.cancels.size(), 2u);  // отмена пользователем — ещё один кадр
+  checkEq<std::size_t>(t, g.dev.cancels.size(), 2, "отмена пользователем — ещё один кадр");
 }
 
-TEST(link_completion_called_once_and_may_send) {
-  Rig g;
+struct CompletionProbe {
   int calls = 0;
+  Link *link = nullptr;
   Request *second = nullptr;
-  Request &r = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
-  r.setCompletion([&](Request &) {
-    calls++;
-    second = &g.link.send(Cmd::NmtGetState, IdKind::Node, 8);  // новый запрос из колбэка
-  });
-  g.spin(3);
-  CHECK_EQ(calls, 1);
-  CHECK(second != nullptr);
-  CHECK(second->ready());
-  CHECK(second->ok());
-  second->release();
+};
+
+void onDoneResend(Request &, void *ctx) {
+  CompletionProbe &p = *static_cast<CompletionProbe *>(ctx);
+  p.calls++;
+  p.second = &p.link->send(Cmd::NmtGetState, IdKind::Node, 8);  // новый запрос из колбэка
 }
 
-TEST(link_manual_request_begin_complete) {
+void linkCompletionCalledOnceAndMaySend(TestContext &t) {
+  Rig g;
+  CompletionProbe p;
+  p.link = &g.link;
+  Request &r = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
+  r.setCompletion(&onDoneResend, &p);
+  g.spin(3);
+  checkEq<int>(t, p.calls, 1, "колбэк вызван один раз");
+  check(t, p.second != nullptr, "из колбэка отправлен запрос");
+  check(t, p.second != nullptr && p.second->ready() && p.second->ok(), "второй запрос завершён");
+  if (p.second != nullptr) {
+    p.second->release();
+  }
+}
+
+void linkManualRequestBeginComplete(TestContext &t) {
   Rig g;
   Request *m = g.link.begin();
-  CHECK(m != nullptr);
-  CHECK(!m->ready());
-  g.clock.ms = 100000;  // таймаут на него не действует
-  g.link.poll();
-  CHECK(!m->ready());
-  g.link.complete(*m, Error::None, 0x33);
-  CHECK(m->ready());
-  CHECK_EQ(e(m->error()), e(Error::None));
-  CHECK_EQ(m->status(), 0x33);          // статус устройства передан как есть
-  g.link.complete(*m, Error::Timeout);  // повторно — игнорируется
-  CHECK_EQ(e(m->error()), e(Error::None));
+  check(t, m != nullptr, "begin() занял дескриптор");
+  if (m != nullptr) {
+    check(t, !m->ready(), "Pending");
+    g.clock.ms = 100000;  // таймаут на него не действует
+    g.link.poll();
+    check(t, !m->ready(), "таймаут не действует");
+    g.link.complete(*m, Error::None, 0x33);
+    check(t, m->ready(), "готов");
+    checkEq<int>(t, e(m->error()), e(Error::None), "нет ошибки");
+    checkEq<int>(t, m->status(), 0x33, "статус устройства передан как есть");
+    g.link.complete(*m, Error::Timeout);  // повторно — игнорируется
+    checkEq<int>(t, e(m->error()), e(Error::None), "повторный complete игнорируется");
+    m->release();
+  }
 }
 
-TEST(link_fragmented_input) {
+void linkFragmentedInput(TestContext &t) {
   Rig g;
   g.port.readChunk = 1;  // по байту за чтение
   Request &r = g.link.send(Cmd::NmtGetState, IdKind::Node, 7);
   g.dev.answer = false;
-  g.port.feed(dataFrame(0x0F, 7, Bytes{127}));
+  g.port.feed(DataView(dataFrame(0x0F, 7, DataView(bytes({127})))));
   g.spin(1);
-  CHECK(r.ready());
-  CHECK(r.ok());
-  CHECK_EQ(r.data()[0], 127);
+  check(t, r.ready(), "готов");
+  check(t, r.ok(), "успех");
+  check(t, !r.data().empty() && r.data()[0] == 127, "данные собраны из побайтовых чтений");
 }
+
+const TestCase kCases[] = {
+    {"link_send_builds_command_and_cancel_frames", &linkSendBuildsCommandAndCancelFrames},
+    {"link_cob_class_frames_are_16bit", &linkCobClassFramesAre16Bit},
+    {"link_cancel_frame_form_follows_class", &linkCancelFrameFormFollowsClass},
+    {"link_no_cancel_frame_for_classes_without_one", &linkNoCancelFrameForClassesWithoutOne},
+    {"link_option_cancel_after_send_off", &linkOptionCancelAfterSendOff},
+    {"link_status_ok_completes_request", &linkStatusOkCompletesRequest},
+    {"link_device_status_is_returned", &linkDeviceStatusIsReturned},
+    {"link_processing_status_keeps_waiting_and_cancels", &linkProcessingStatusKeepsWaitingAndCancels},
+    {"link_timeout", &linkTimeout},
+    {"link_matches_concurrent_requests_by_id", &linkMatchesConcurrentRequestsById},
+    {"link_unmatched_reply_is_dropped", &linkUnmatchedReplyIsDropped},
+    {"link_single_request_matches_any_id", &linkSingleRequestMatchesAnyId},
+    {"link_cob_data_frame_has_4byte_header", &linkCobDataFrameHas4ByteHeader},
+    {"link_short_reply_is_bad_reply", &linkShortReplyIsBadReply},
+    {"link_sdo_read_trims_header", &linkSdoReadTrimsHeader},
+    {"link_sdo_abort", &linkSdoAbort},
+    {"link_sdo_write_ack_and_abort", &linkSdoWriteAckAndAbort},
+    {"link_sdo_segmented_read", &linkSdoSegmentedRead},
+    {"link_sdo_segmented_limit", &linkSdoSegmentedLimit},
+    {"link_sdo_segment_overflow_is_bad_reply", &linkSdoSegmentOverflowIsBadReply},
+    {"link_pdo_last_data_and_no_data", &linkPdoLastDataAndNoData},
+    {"link_emcy_last_and_no_data", &linkEmcyLastAndNoData},
+    {"link_events_are_parsed", &linkEventsAreParsed},
+    {"link_events_combined_mask_and_garbage_between_frames", &linkEventsCombinedMaskAndGarbageBetweenFrames},
+    {"link_keep_alive_period", &linkKeepAlivePeriod},
+    {"link_pool_exhaustion_and_release", &linkPoolExhaustionAndRelease},
+    {"link_port_closed_and_send_failure", &linkPortClosedAndSendFailure},
+    {"link_param_limit", &linkParamLimit},
+    {"link_user_cancel", &linkUserCancel},
+    {"link_completion_called_once_and_may_send", &linkCompletionCalledOnceAndMaySend},
+    {"link_manual_request_begin_complete", &linkManualRequestBeginComplete},
+    {"link_fragmented_input", &linkFragmentedInput},
+};
+
+}  // namespace
+
+namespace cpm {
+namespace test {
+TestSuite linkSuite() {
+  return TestSuite{kCases, sizeof(kCases) / sizeof(kCases[0])};
+}
+}  // namespace test
+}  // namespace cpm

@@ -6,32 +6,43 @@
 //=========================================================================//
 // Кадр: ':' (0x3A) | LEN | PAYLOAD[LEN]. Байты между кадрами (мусор, остатки
 // рукопожатия) пропускаются до следующего ':'. Недособранный кадр живёт в
-// накопителе до следующего feed(). Проверки LEN на правдоподобие нет — как в
-// оригинале: ложный ':' посреди кадра разбирает поток до следующего кадра.
+// накопителе до следующего feed()/reset(). Проверки LEN на правдоподобие нет
+// — как в оригинале: ложный ':' посреди кадра разбирает поток до следующего
+// кадра. Накопитель ёмкостью kFrameBytes: более длинный «кадр» — мусор без
+// ':' и отбрасывается.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
-#include <vector>
+
+#include "cpm/Buffer.hpp"
+#include "cpm/Config.hpp"
 
 namespace cpm {
 
 class FrameReader {
  public:
-  // Вызывается для каждого полного кадра: len = LEN, payload = LEN байт.
-  using FrameHandler = std::function<void(uint16_t len, const uint8_t *payload)>;
+  // Вызывается для каждого полного кадра: payload = LEN байт после LEN.
+  using FrameHandler = void (*)(DataView payload, void *ctx);
 
-  explicit FrameReader(FrameHandler handler);
+  FrameReader(FrameHandler handler, void *ctx);
+
+  FrameReader(const FrameReader &) = delete;
+  FrameReader &operator=(const FrameReader &) = delete;
 
   // Скармливает байты из порта. Может вызвать handler несколько раз.
-  void feed(const uint8_t *data, size_t n);
+  void feed(DataView data);
 
   // Выбросить недособранный кадр.
   void reset();
 
  private:
-  FrameHandler handler_;
-  std::vector<uint8_t> acc_;
+  void emitFrame();
+
+  FrameHandler handler;
+  void *ctx;
+  std::array<std::uint8_t, kFrameBytes> acc{};  // ':' + LEN + payload
+  std::size_t accLen = 0;
 };
 
 }  // namespace cpm

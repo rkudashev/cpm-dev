@@ -12,14 +12,15 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
+
+#include "cpm/Buffer.hpp"
 
 namespace cpm {
 
 using milliseconds = std::chrono::milliseconds;
 
 // --- Классы команд (первый байт полезной нагрузки кадра PC -> устройство) ---
-enum class Cmd : uint8_t {
+enum class Cmd : std::uint8_t {
   InitMaster = 0x02,
   Shutdown = 0x03,
   GetFirmwareVersion = 0x05,
@@ -72,22 +73,22 @@ enum class Cmd : uint8_t {
 };
 
 // Кадр событий устройство -> PC (без запроса).
-constexpr uint8_t kEventClass = 0x40;
+inline constexpr std::uint8_t kEventClass = 0x40;
 
 // Класс 0x30..0x3A адресуется по COB-ID: в кадре id — 2 байта, в ответе
 // заголовок на 1 байт длиннее.
-constexpr bool isCobClass(uint8_t cls) {
+constexpr bool isCobClass(std::uint8_t cls) {
   return cls >= 0x30 && cls <= 0x3A;
 }
 
 // Для класса есть кадр отмены (':',3|4,0x60,класс,id). У оригинала его нет
 // для 0x2B..0x2F, 0x3A, 0x49 — там отмена не шлётся.
-constexpr bool hasCancelFrame(uint8_t cls) {
+constexpr bool hasCancelFrame(std::uint8_t cls) {
   return (cls >= 0x01 && cls <= 0x2A) || (cls >= 0x30 && cls <= 0x39) || (cls >= 0x40 && cls <= 0x48);
 }
 
 // --- Биты маски в кадре событий 0x40 (байт payload[3]) ---
-enum class EvtMask : uint8_t {
+enum class EvtMask : std::uint8_t {
   RxPdo = 0x01,      // к мастеру пришёл RxPDO (slave-режим)
   RemotePdo = 0x02,  // к мастеру пришёл RTR к PDO (slave-режим)
   WriteSdo = 0x04,   // к мастеру пришёл SDO-запрос на запись (slave-режим)
@@ -98,14 +99,14 @@ enum class EvtMask : uint8_t {
 };
 
 // --- Идентификатор в кадре команды ---
-enum class IdKind : uint8_t {
+enum class IdKind : std::uint8_t {
   None = 0,  // байта id нет (0x05, 0x07, 0x08, 0x09, 0x20, 0x23, 0x24)
   Node = 1,  // 1 байт — node-id
   Cob = 2    // 2 байта LE — COB-ID
 };
 
 // --- Скорость CAN-шины (передаётся устройству в Cmd::InitMaster) ---
-enum class BaudRate : uint8_t {
+enum class BaudRate : std::uint8_t {
   k10k = 0,
   k20k = 1,
   k50k = 2,
@@ -117,7 +118,7 @@ enum class BaudRate : uint8_t {
 };
 
 // --- NMT: команда (запись) и состояние (чтение) — коды разные ---
-enum class NmtCommand : uint8_t {
+enum class NmtCommand : std::uint8_t {
   Start = 1,
   Stop = 2,
   PreOperational = 128,
@@ -125,7 +126,7 @@ enum class NmtCommand : uint8_t {
   ResetCommunication = 130
 };
 
-enum class NmtState : uint8_t {
+enum class NmtState : std::uint8_t {
   Stopped = 4,
   Operational = 5,
   PreOperational = 127,
@@ -134,7 +135,7 @@ enum class NmtState : uint8_t {
 
 // --- Сильные идентификаторы -------------------------------------------------
 struct NodeId {
-  uint8_t value = 0;
+  std::uint8_t value = 0;
 
   constexpr bool valid() const {
     return value <= 127;
@@ -142,7 +143,7 @@ struct NodeId {
 };
 
 struct CobId {
-  uint16_t value = 0;
+  std::uint16_t value = 0;
 
   constexpr bool valid() const {
     return value <= 0x7FF;
@@ -151,8 +152,8 @@ struct CobId {
 
 // Запись объектного словаря CANopen.
 struct ObjectIndex {
-  uint16_t index = 0;
-  uint8_t sub = 0;
+  std::uint16_t index = 0;
+  std::uint8_t sub = 0;
 
   constexpr bool operator==(const ObjectIndex &o) const {
     return index == o.index && sub == o.sub;
@@ -163,7 +164,7 @@ struct ObjectIndex {
 };
 
 // Направление PDO: 0 — RPDO (принимает узел), 1 — TPDO (передаёт узел).
-enum class PdoDirection : uint8_t {
+enum class PdoDirection : std::uint8_t {
   Rx = 0,
   Tx = 1
 };
@@ -173,17 +174,14 @@ enum class PdoDirection : uint8_t {
 struct PdoMapping {
   CobId cobId;
   PdoDirection direction = PdoDirection::Rx;
-  uint16_t number = 0;            // PDO_No, 0..511
-  uint8_t txType = 0xFF;          // тип передачи
-  uint16_t eventTimer = 0;        // мс, для TPDO
-  std::vector<uint32_t> entries;  // mapping: index<<16 | sub<<8 | len
+  std::uint16_t number = 0;                           // PDO_No, 0..511
+  std::uint8_t txType = 0xFF;                         // тип передачи
+  std::uint16_t eventTimer = 0;                       // мс, для TPDO
+  FixedArray<std::uint32_t, kMaxPdoEntries> entries;  // mapping: index<<16 | sub<<8 | len
 
   // Максимальное число записей, которое влезает в кадр (LEN <= 255).
-  static constexpr size_t kMaxEntries = 61;
+  static constexpr std::size_t kMaxEntries = kMaxPdoEntries;
 };
-
-// Байтовые буферы.
-using Bytes = std::vector<uint8_t>;
 
 }  // namespace cpm
 

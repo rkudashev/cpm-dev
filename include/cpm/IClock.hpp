@@ -1,5 +1,5 @@
-#ifndef CPM_CLOCK_HPP
-#define CPM_CLOCK_HPP
+#ifndef CPM_ICLOCK_HPP
+#define CPM_ICLOCK_HPP
 
 //=========================================================================//
 // ВРЕМЯ                                                                    //
@@ -13,18 +13,18 @@
 
 namespace cpm {
 
-class Clock {
+class IClock {
  public:
-  Clock() = default;
-  virtual ~Clock() = default;
+  IClock() = default;
+  virtual ~IClock() = default;
 
-  Clock(const Clock &) = delete;
-  Clock &operator=(const Clock &) = delete;
+  IClock(const IClock &) = delete;
+  IClock &operator=(const IClock &) = delete;
 
-  virtual uint32_t nowMs() = 0;
+  virtual std::uint32_t nowMs() = 0;
   virtual void sleepFor(milliseconds ms) = 0;
 };
 
 }  // namespace cpm
 
-#endif  // CPM_CLOCK_HPP
+#endif  // CPM_ICLOCK_HPP

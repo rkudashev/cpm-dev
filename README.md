@@ -7,9 +7,11 @@
 `../I7565CPM_reconstructed/docs/protocol.md`; поведение на реальном
 устройстве **не проверялось** (см. [Что не проверено](#что-не-проверено)).
 
-- Стандарт: C++17, без внешних зависимостей, без исключений и без внутренних потоков.
+- Стандарт: C++17, без внешних зависимостей, без исключений, без динамической
+  памяти и без внутренних потоков.
+- Код написан по правилам MISRA C++:2023 (см. [Соответствие MISRA](#соответствие-misra-c2023)).
 - Платформы: Windows (Win32 Comm API) и Linux (termios).
-- Объём: ~2900 строк библиотеки вместе с заголовками, 71 тест.
+- Объём: ~3800 строк библиотеки вместе с заголовками, 71 тест.
 
 ## Содержание
 
@@ -18,6 +20,7 @@
 - [Сборка и тесты](#сборка-и-тесты)
 - [Что реализовано](#что-реализовано)
 - [Отличия от оригинальной библиотеки](#отличия-от-оригинальной-библиотеки)
+- [Соответствие MISRA C++:2023](#соответствие-misra-c2023)
 - [Что не проверено](#что-не-проверено)
 
 ## Архитектура
@@ -26,24 +29,26 @@
 Уровень 4   Master ── Node ── Pdo / SdoObject      фасад для пользователя
 Уровень 3   Event, Request, PdoMapping, NodeId...  типы-значения
 Уровень 2   Link  (FrameReader)                    запрос-ответ, события, служебные кадры
-Уровень 1   SerialPort ── ComPort                  транспорт
-            Clock ────── SteadyClock               монотонное время
+Уровень 1   ISerialPort ── ComPort                 транспорт
+            IClock ────── SteadyClock              монотонное время
 ```
 
 | Класс | Заголовок | Роль |
 |---|---|---|
-| `SerialPort` | `cpm/SerialPort.hpp` | интерфейс порта: `open/close/read/write` |
-| `ComPort` | `cpm/ComPort.hpp` | реализация: Windows / Linux |
-| `Clock` | `cpm/Clock.hpp` | интерфейс времени (`nowMs`, `sleepFor`) |
+| `Config` (константы) | `cpm/Config.hpp` | ёмкости всех буферов — константы компиляции |
+| `FixedArray`, `DataView`, `Bytes` | `cpm/Buffer.hpp` | буфер фиксированной ёмкости со счётчиком; не владеющее представление байтов |
+| `ISerialPort` | `cpm/ISerialPort.hpp` | интерфейс порта: `open/close/read/write` |
+| `ComPort` | `cpm/ComPort.hpp` | реализация: Windows / Linux (дескриптор ОС — `ComPortNative.hpp`) |
+| `IClock` | `cpm/IClock.hpp` | интерфейс времени (`nowMs`, `sleepFor`) |
 | `SteadyClock` | `cpm/SteadyClock.hpp` | системные монотонные миллисекунды |
 | `FrameReader` | `cpm/FrameReader.hpp` | сборка кадров `':' LEN payload` из потока байт |
-| `Request` | `cpm/Request.hpp` | дескриптор запроса: состояние, статус, данные, `cancel()`, `release()` |
 | `Link` | `cpm/Link.hpp` | `send()`, `poll()`: сопоставление ответов, таймауты, сегменты SDO, события, keep-alive |
+| `Request` | `cpm/Link.hpp` (`Link::Request`) | дескриптор запроса: состояние, статус, данные, `cancel()`, `release()` |
 | `Master` | `cpm/Master.hpp` | `start()`, `shutdown()`, `addNode()`, `scan()`, `sendSync()`, `configureFromEds()`, `poll()` |
 | `Node` | `cpm/Node.hpp` | NMT, Heartbeat/Guarding, SDO, SYNC/EMCY COB-ID, установка PDO |
 | `Pdo` | `cpm/Pdo.hpp` | чтение/запись/RTR, параметры передачи, описание PDO |
 | `SdoObject` | `cpm/SdoObject.hpp` | `read()`, `write()`, `abort()` одной записи словаря |
-| `EdsFile` | `cpm/Eds.hpp` | разбор EDS-файла с разворотом `$NODEID` |
+| `EdsFile` | `cpm/Eds.hpp` | чтение EDS-файла с разворотом `$NODEID` (поиск по тексту, без таблиц) |
 
 `Node`, `Pdo`, `SdoObject` — лёгкие дескрипторы (ссылка на `Master` + свой id),
 собственного состояния не имеют и не могут «провиснуть».
@@ -91,18 +96,35 @@ cpm::Request &added = master.addNode(node.id(), std::chrono::milliseconds{0},
 while (!added.ready()) master.poll();            // ~раз в 1–5 мс
 added.release();
 
-std::vector<uint8_t> value;
+cpm::SdoData value;                              // фиксированный буфер 16 КиБ
 cpm::Request &rd = node.sdo(0x1017, 0).read(value);
 while (!rd.ready()) master.poll();
-if (rd.ok()) { /* value — данные объекта */ } else { /* rd.error() */ }
+if (rd.ok()) { /* value[0 .. value.size()) — данные объекта */ } else { /* rd.error() */ }
 rd.release();
 
-master.pdo(cpm::CobId{0x205}).writeFast({1, 2, 3, 4});
+cpm::Bytes data;
+data.push_back(1);
+data.push_back(2);
+data.push_back(3);
+data.push_back(4);
+master.pdo(cpm::CobId{0x205}).writeFast(cpm::DataView(data));
+```
 
-master.setEventSink([](const cpm::Event &e) {
-  if (auto *b = std::get_if<cpm::BootUpEvent>(&e)) { /* b->node */ }
-});
+События и остальные колбэки — указатель на функцию плюс контекст:
 
+```cpp
+struct App { int booted = 0; } app;
+
+void onEvent(const cpm::Event &e, void *ctx) {
+  App &a = *static_cast<App *>(ctx);
+  switch (e.kind) {
+    case cpm::EventKind::BootUp: a.booted = e.node.value; break;
+    case cpm::EventKind::Emcy:   /* e.node, e.data[0..8) */ break;
+    default: break;
+  }
+}
+
+master.setEventSink(&onEvent, &app);
 master.shutdown();
 port.close();
 ```
@@ -117,16 +139,27 @@ port.close();
 | `request.ok()` | `ready()`, нет ошибки библиотеки и статус устройства 0 |
 | `request.error()` | `Timeout`, `SendFailed`, `Aborted`, `NoData`, `Cancelled`... — см. `cpm/Error.hpp` |
 | `request.status()` | байт статуса устройства, возвращается как есть при `error() == None` |
+| `request.data()` | `DataView` — тело ответа; для SDO — данные объекта, при abort — код abort |
 
 Значения статусов устройства в коде не определены — их следует смотреть в
 руководстве к I-7565-CPM.
 
-### Пул запросов
+### Память
 
-Дескрипторы выдаются из пула (по умолчанию 16 на `Link`). Неосвобождённый
-готовый запрос держит место; когда пул исчерпан, `send()` возвращает уже
-готовый запрос с `Error::PoolExhausted`. Размер задаётся третьим аргументом
-конструктора `Link`.
+Всё, что нужно библиотеке, лежит внутри её объектов; ёмкости — константы
+`cpm/Config.hpp`:
+
+| Объект | Размер | Замечание |
+|---|---|---|
+| `Link` | ~45 КиБ | `kPoolSize` (16) дескрипторов + `kSdoBufferCount` (2) буфера сегментированного SDO по `kSdoDataMax` (16 КиБ) |
+| `Master` | < 1 КиБ | |
+| `EdsFile` | 256 КиБ | текст файла целиком (`kEdsTextMax`); для стека размещать статически |
+
+Пул дескрипторов: неосвобождённый готовый запрос держит место; когда пул
+исчерпан, `send()` возвращает уже готовый запрос с `Error::PoolExhausted`.
+Сегментированное SDO-чтение больше `kSdoDataMax` завершается
+`Error::LimitExceeded`; третье одновременное сегментированное чтение —
+`Error::Busy`.
 
 ## Сборка и тесты
 
@@ -141,6 +174,10 @@ sh build.sh format       # проверка стиля clang-format
 sh build.sh format-fix   # переформатировать исходники
 ```
 
+Все цели (библиотека, тесты, пример) собираются с `-Wall -Wextra -Werror
+-Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wnon-virtual-dtor
+-Wold-style-cast` — без единого предупреждения.
+
 Артефакты: `build/linux64/libcpm_lite.a`, `build/win64/libcpm_lite.a`,
 `build/win64/{test/cpm_lite_tests.exe,examples/cpm_lite_demo.exe}`.
 
@@ -153,7 +190,9 @@ sh build.sh format-fix   # переформатировать исходники
 `test/` — 71 тест без железа: `FakePort` (двойник порта), `FakeDevice`
 (упрощённая прошивка), `FakeClock` (время двигает тест). Формы исходящих
 кадров сверены с записями трафика оригинальной DLL
-(`../I7565CPM_reconstructed/test/test_runs/*/log.dev.log`).
+(`../I7565CPM_reconstructed/test/test_runs/*/log.dev.log`). Каркас — без
+макросов: тест — именованная функция `void(TestContext &)`, набор — массив
+`TestCase`; обработчики устройства — именованные функции с контекстом.
 
 | Файл | Что проверяет |
 |---|---|
@@ -180,7 +219,7 @@ g++ -std=c++17 -g -O0 -fsanitize=address,undefined -Iinclude src/*.cpp src/platf
 | PDO настройка | 0x1C, 0x1D, 0x32–0x37, 0x3A, 0x15, 0x16, 0x33 | `installPdo`, `removePdo`, `definePdoEntry`, `pdoIds`, `changeId`, `setTxType`, `setEventTimer`, `setInhibitTime`, `setUsedEntries`, `info` |
 | SYNC | 0x17, 0x19, 0x1E, 0x39 | `sendSync`, `listSyncId`, `setSyncId`, `syncId` |
 | EMCY | 0x18, 0x1A, 0x1B, 0x1F | `listEmcyId`, `setEmcyId`, `emcyId`, `lastEmcy` |
-| События | 0x40 | `setEventSink` → `BootUp/Emcy/NmtError/SdoRead/SdoWrite/RemotePdo/RxPdo` |
+| События | 0x40 | `setEventSink` → `Event` с `EventKind::BootUp/Emcy/NmtError/SdoRead/SdoWrite/RemotePdo/RxPdo` |
 | EDS | — | `EdsFile::parse/load`, `Master::configureFromEds` |
 
 Не реализовано (опции slave-режима и редко используемое): `RespondSdo` 0x41,
@@ -193,14 +232,50 @@ g++ -std=c++17 -g -O0 -fsanitize=address,undefined -Iinclude src/*.cpp src/platf
 | Оригинал | Здесь |
 |---|---|
 | `BlockMode` у 51 функции, коды `CPM_Wait`/`CPM_Processing`, повторный вызов той же функции для опроса | `Request&` + `poll()`: состояние читается у дескриптора |
-| две таблицы записей ожидания (`g_pdo`, `g_sdo`, суммарно ~5 МБ на 8 слотов) | пул дескрипторов (16 × `Request`) |
-| 7 очередей событий + 14 ISR + 7 геттеров | один `Event` (`std::variant`) в `EventSink` |
+| две таблицы записей ожидания (`g_pdo`, `g_sdo`, суммарно ~5 МБ на 8 слотов) | пул из 16 дескрипторов + 2 буфера по 16 КиБ |
+| 7 очередей событий + 14 ISR + 7 геттеров | один `Event` в `EventSink` (функция + контекст) |
 | RX-поток внутри DLL, ISR из чужого потока | внутренних потоков нет; всё выполняется в `poll()` вызывающего |
-| ответы SDO > 1024 байт — во временный `.seg`-файл, `SDOReadFile` с несовпадающим именем | сегменты копятся в памяти, результат — один блок |
+| ответы SDO > 1024 байт — во временный `.seg`-файл, `SDOReadFile` с несовпадающим именем | сегменты копятся в памяти (до 16 КиБ), результат — один блок |
 | EDS-конфигуратор: фоновый поток, «липкий» статус, путь без NUL | автомат `configureFromEds`, результат в `Request` |
 | `ChangePDOID`/`PDOInhibitTime`/`MasterSendBootupMsg` всегда возвращали 13 (нет кадра отмены) | ответ ждётся как обычно; кадр отмены для этих классов не шлётся |
-| `GetMultiPDOData` с `PDOCnt > 25` рассинхронизировал поток | ограничение 25 проверяется до отправки |
+| `GetMultiPDOData` с `PDOCnt > 25` рассинхронизировал поток | список COB-ID — буфер ёмкости 25, переполнение исключено типом |
 | геттеры EMCY/WriteSDO читали поля со смещениями | поля разбираются по маске кадра 0x40 |
+
+## Соответствие MISRA C++:2023
+
+Код написан по правилам `cpp-safety-coding` (MISRA C++:2023, C++17).
+Проверено сборкой со строгими флагами (см. выше), cppcheck exhaustive и
+grep-сканом библиотеки (`include/`, `src/`):
+
+| Правило | Как выполнено |
+|---|---|
+| Нет динамической памяти | `new`/`delete`/`unique_ptr`/`vector`/`string`/`map` — 0 вхождений; все буферы `FixedArray`/`std::array`, ёмкости в `Config.hpp` |
+| Нет исключений, RTTI, `goto` | 0 вхождений; ошибки — `Error` + `Request` |
+| Нет `auto` | 0 вхождений, все типы выписаны |
+| Нет C-style cast, `reinterpret_cast`, `const_cast`, `dynamic_cast` | 0 вхождений; только `static_cast` |
+| Нет `friend` | `Request` — дескриптор `{Link*, RequestSlot*}`, состояние — открытая запись `Link::RequestSlot` (правило 14.1.1: члены либо все public, либо все private); `Master::send` публичен |
+| Нет лямбд и `std::function` | колбэки — `void (*)(…, void *ctx)`: `Request::Completion`, `EventSink`, `FrameHandler`; 0 лямбд |
+| Нет функциональных макросов | макросы — только include guards (`#ifndef/#define/#endif`, без `#pragma once` и `#undef`) |
+| Знаковые/беззнаковые, сужения | компилируется с `-Wconversion -Wsign-conversion -Werror`; индексы — `std::size_t`, преобразования — `static_cast` |
+| Инициализация | у каждого поля и переменной есть инициализатор; буферы `{}` |
+| `switch` | везде `default`, без fallthrough (ветки RPDO/TPDO цепочки EDS разнесены в `pdoEdsStep`) |
+| Один выход из функции | во всех функциях библиотеки один `return` |
+| Интерфейсы | `ISerialPort`, `IClock` — чисто виртуальные с префиксом `I`; реализации — `override final` |
+| Конструкторы и правило пяти | однопараметрические `explicit`; классы с ресурсом/ссылками — копирование и перемещение `= delete` |
+| Члены | camelCase без суффикса; `enum class` с явным базовым типом |
+
+Сознательные отступления (advisory-правила, отмечены в коде):
+
+1. `ISerialPort::read(std::uint8_t *dst, std::size_t cap)` — выходной буфер
+   сырым указателем: транспортный интерфейс в духе `read(2)`; других сырых
+   указателей в API нет.
+2. Имя порта и путь к EDS — `const char *` (строка с завершающим нулём):
+   так устроен интерфейс ОС (`CreateFileA`, `open`); длина ограничена
+   `kPortNameMax`/`kPathMax`.
+3. `BasicView::slice` — единственное место с адресной арифметикой (`&items[from]`)
+   внутри представления; весь остальной код индексирует через `operator[]`.
+4. Условная компиляция платформы — `ComPortNative.hpp` (`#if defined(_WIN32)
+   … #else … #endif`), только для build configuration.
 
 ## Что не проверено
 

@@ -9,30 +9,34 @@
 // пользователь вызывает его из своего цикла или таймера.
 //
 //   ComPort port;  SteadyClock clock;  Link link{port, clock};  Master m{link};
-//   if (!m.start(NodeId{0}, BaudRate::k125k)) { ... m.error() ... }
-//   auto& r = m.addNode(NodeId{5});
+//   if (m.start(NodeId{0}, BaudRate::k125k) == nullptr) { ... m.error() ... }
+//   Request &r = m.addNode(NodeId{5});
 //   while (!r.ready()) m.poll();
 //
-// Исходящие параметры (out) заполняются в момент готовности запроса и должны
+// Исходные параметры (out) заполняются в момент готовности запроса и должны
 // жить до неё.
 
-#include <vector>
-
+#include "cpm/Buffer.hpp"
+#include "cpm/Config.hpp"
 #include "cpm/Eds.hpp"
+#include "cpm/Event.hpp"
 #include "cpm/Link.hpp"
 #include "cpm/Node.hpp"
 #include "cpm/Pdo.hpp"
 #include "cpm/SdoObject.hpp"
+#include "cpm/Types.hpp"
 
 namespace cpm {
 
 class Master {
  public:
   explicit Master(Link &link);
-  ~Master();  // EdsJob определён в .cpp
+  ~Master() = default;
 
   Master(const Master &) = delete;
   Master &operator=(const Master &) = delete;
+  Master(Master &&) = delete;
+  Master &operator=(Master &&) = delete;
 
   // Открыть сеанс: рукопожатие "$00M" -> "!007565CPM" (синхронно, до ~100 мс)
   // и команда InitMaster. nullptr — рукопожатие не прошло, причина в error().
@@ -44,16 +48,16 @@ class Master {
   void shutdown();
 
   bool started() const {
-    return started_;
+    return isStarted;
   }
   NodeId nodeId() const {
-    return nodeId_;
+    return selfId;
   }
   Error error() const {
-    return error_;
+    return lastError;
   }
   Link &link() {
-    return link_;
+    return channel;
   }
 
   // --- дескрипторы ---
@@ -68,64 +72,91 @@ class Master {
   Request &removeAndResetNode(NodeId id);  // класс 0x29
 
   // Сканировать шину (класс 0x08): узлы, физически присутствующие на шине.
-  Request &scan(std::vector<NodeId> &out);
+  Request &scan(FixedArray<NodeId, kMaxNodeIds> &out);
   // Узлы, добавленные в мастер (класс 0x09).
-  Request &nodeList(std::vector<NodeId> &out);
+  Request &nodeList(FixedArray<NodeId, kMaxNodeIds> &out);
 
   // Настройка узла по EDS: AddNode -> NMT Start -> SYNC/EMCY COB-ID ->
   // RPDO [1400+i] -> TPDO [1800+i] -> InstallPdoList для каждого.
   // Возвращённый запрос завершится, когда выполнится вся цепочка; ошибка
-  // любого шага — в нём же. nullptr — EDS не прочитан или Link занят
-  // (error() = InvalidArgument / PoolExhausted).
+  // любого шага — в нём же. nullptr — EDS не прочитан, Link занят или цепочка
+  // уже идёт (error() = InvalidArgument / PoolExhausted / Busy). eds должен
+  // жить до завершения цепочки.
   Request *configureFromEds(NodeId id, const EdsFile &eds, milliseconds delay = milliseconds{0},
                             milliseconds responseTimeout = milliseconds{300});
 
   // --- мастер ---
-  Request &firmwareVersion(uint16_t &out);  // класс 0x05
-  Request &setListenOnly(bool enable);      // класс 0x06
-  Request &masterMode(uint8_t &out);        // класс 0x07
-  Request &canStatus(uint8_t &out);         // класс 0x27
+  Request &firmwareVersion(std::uint16_t &out);  // класс 0x05
+  Request &setListenOnly(bool enable);           // класс 0x06
+  Request &masterMode(std::uint8_t &out);        // класс 0x07
+  Request &canStatus(std::uint8_t &out);         // класс 0x27
 
   // --- SYNC ---
   // period = 0 — однократно (times = 0 — бесконечно); до 5 разных SYNC.
-  Request &sendSync(CobId cobId, milliseconds period = milliseconds{0}, uint32_t times = 0);
+  Request &sendSync(CobId cobId, milliseconds period = milliseconds{0}, std::uint32_t times = 0);
 
   // --- PDO ---
   // Устройство само опрашивает список PDO по RTR с минимальным периодом
-  // (класс 0x23). До 125 COB-ID.
-  Request &setPdoRemotePolling(const std::vector<CobId> &cobIds, milliseconds period);
-  // Последние данные нескольких PDO одним запросом (класс 0x24). До 25.
-  Request &readPdos(const std::vector<CobId> &cobIds, std::vector<PdoData> &out);
+  // (класс 0x23). 1..kMaxPdosPerPolling COB-ID.
+  Request &setPdoRemotePolling(const FixedArray<CobId, kMaxPdosPerPolling> &cobIds, milliseconds period);
+  // Последние данные нескольких PDO одним запросом (класс 0x24). 1..kMaxPdosPerRead.
+  Request &readPdos(PdoRead &io);
 
   // Приёмник асинхронных событий (BootUp, EMCY, NMT-error, ...). Вызывается
-  // из poll().
-  void setEventSink(EventSink sink);
+  // из poll(); ctx передаётся в приёмник как есть.
+  void setEventSink(EventSink sink, void *ctx);
 
   // Один шаг обмена. Возвращает число доставленных событий.
-  size_t poll();
+  std::size_t poll();
 
- private:
-  friend class Node;
-  friend class Pdo;
-  friend class SdoObject;
-
-  struct EdsJob;
-
-  Request &send(Cmd cmd, IdKind kind, uint16_t id, const Bytes &params = {});
-  // Один шаг цепочки EDS. *next = nullptr — шаг без команды. false — цепочка
-  // завершена (handle заполнен, edsJob_ сброшен).
-  bool nextEdsStep(EdsJob &job, Request **next);
-  void finishEds(EdsJob &job, Error error, uint8_t status);
-  bool edsPdo(const EdsFile &eds, uint16_t base, PdoDirection dir, PdoMapping &m, bool &end);
-  void stepEdsJob();
+  // --- низкоуровневый доступ (им пользуются Node/Pdo/SdoObject) ---
+  // Отправить команду от имени мастера; до start() — Error::NotStarted.
+  Request &send(Cmd cmd, IdKind kind, std::uint16_t id, DataView params = DataView{});
+  // Кадр Cmd::InstallPdoList с параметрами mapping.
   Request &installPdoFrame(NodeId node, const PdoMapping &m);
 
-  Link &link_;
-  bool started_ = false;
-  NodeId nodeId_{0};
-  Error error_ = Error::None;
-  Request *startRequest_ = nullptr;  // InitMaster в полёте: ждём в poll()
-  std::unique_ptr<EdsJob> edsJob_;
+ private:
+  enum class EdsStepNo : std::uint8_t {
+    AddNode,
+    NmtStart,
+    Sync,
+    Emcy,
+    Rpdo,
+    Tpdo,
+    Done
+  };
+
+  struct EdsJob {
+    Request *handle = nullptr;  // запрос, возвращённый configureFromEds
+    Request *sub = nullptr;     // текущая команда цепочки
+    const EdsFile *eds = nullptr;
+    NodeId node{0};
+    milliseconds delay{0};
+    milliseconds responseTimeout{0};
+    EdsStepNo step = EdsStepNo::AddNode;
+    std::uint16_t pdoIndex = 0;  // i в [1400+i] / [1800+i]
+  };
+
+  struct EdsStep {
+    Request *request = nullptr;  // nullptr — шаг без команды
+    bool finished = false;       // цепочка завершена (handle заполнен)
+  };
+
+  // Один шаг цепочки EDS. Каждый шаг сам переводит job.step.
+  void nextEdsStep(EdsJob &job, EdsStep &step);
+  void pdoEdsStep(EdsJob &job, PdoDirection dir, EdsStep &step);
+  void finishEds(EdsJob &job, Error error, std::uint8_t status);
+  // Один PDO из EDS: end = список закончился (секции sub1 нет), has = PDO ставится.
+  void edsPdo(const EdsFile &eds, std::uint16_t base, PdoDirection dir, PdoMapping &m, bool &end, bool &has);
+  void stepEdsJob();
+
+  Link &channel;
+  bool isStarted = false;
+  NodeId selfId{0};
+  Error lastError = Error::None;
+  Request *startRequest = nullptr;  // InitMaster в полёте: ждём в poll()
+  EdsJob edsJob;
+  bool edsJobRunning = false;
 };
 
 }  // namespace cpm
